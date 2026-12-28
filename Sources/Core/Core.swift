@@ -17,6 +17,8 @@ struct Place {
     /// When set, commands that change the Mac are written here and not run.
     var pretendLog: String?
     var sipOverride: Bool? = nil
+    /// A stand-in for Cloudflare's tool, for the tests.
+    var tunnelOverride: String? = nil
 
     static func current() -> Place {
         let env = ProcessInfo.processInfo.environment
@@ -176,10 +178,14 @@ extension Place {
         if isRunning { return }
         let me = "gui/\(getuid())"
         change("/bin/launchctl", ["enable", "\(me)/\(agentLabel)"])
-        if change("/bin/launchctl", ["bootstrap", me, agent]) != 0,
-           change("/bin/launchctl", ["kickstart", "\(me)/\(agentLabel)"]) != 0 {
-            throw Problem("macOS wouldn't start BlueBubbles.")
+        // While macOS is still closing the last one, it can say yes and start nothing. So look, and try again.
+        for _ in 0..<10 {
+            let ok = change("/bin/launchctl", ["bootstrap", me, agent]) == 0 || change("/bin/launchctl", ["kickstart", "\(me)/\(agentLabel)"]) == 0
+            if pretendLog != nil && ok { return }
+            sleep(2)
+            if isRunning { return }
         }
+        throw Problem("BlueBubbles didn't start. Open it from Applications and look at what it says, then check again.")
     }
 
     /// Puts the old Mac back to work.
@@ -411,13 +417,22 @@ extension Place {
             // A fixed address works at once or not at all, so it needs less time than a new ngrok one.
             let addressWait = s["proxy_service"] == "dynamic-dns" ? min(wait, 30) : wait
             steps.begin(s["server_address"].isEmpty ? "Waiting for an address" : "Trying \(s["server_address"])", 0.5, 0.8, addressWait)
-            let reached = poll(addressWait) { address = s["server_address"]; return !address.isEmpty && http(address + "/api/v1/ping") == "401" }
+            var refused = false
+            let answered = poll(addressWait) {
+                address = s["server_address"]
+                // BlueBubbles erases a token that ngrok refuses, so there's nothing left to wait for.
+                refused = s["proxy_service"] == "ngrok" && s["ngrok_key"].isEmpty
+                return refused || !address.isEmpty && http(address + "/api/v1/ping") == "401"
+            }
+            let reached = answered && !refused
             if reached { add(true, "Your devices can reach it at \(address)") }
             else if address.isEmpty { add(false, s["proxy_service"] == "ngrok" && s["ngrok_key"].isEmpty
                 ? "ngrok didn't accept your token, so your devices can't connect" : "It has no address yet, so your devices can't connect", .noAddress) }
             else { add(false, "Couldn't reach \(address) from this Mac", .noAddress) }
         }
-        if code == "200" && s["enable_private_api"] == "1" {
+        if code == "200" && s["enable_private_api"] == "1" && !sipIsOff {
+            add(false, "Private API is on, but it can't work until SIP is off", .privateAPI)
+        } else if code == "200" && s["enable_private_api"] == "1" {
             steps.begin("Waiting for Private API to connect", 0.8, 0.95, wait)
             let connected = poll(wait) {
                 let o = try? JSONSerialization.jsonObject(with: Data(http(base + "/server/info", password: s["password"], body: true).utf8)) as? [String: Any]
@@ -434,7 +449,7 @@ extension Place {
 }
 
 /// Reports the current step once a second, so a slow one never looks stuck.
-private final class CheckSteps {
+final class CheckSteps {
     private let report: (String, Double) -> Void
     private let queue = DispatchQueue(label: "steps")
     private var timer: DispatchSourceTimer?

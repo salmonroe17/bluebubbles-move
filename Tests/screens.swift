@@ -62,6 +62,10 @@ enum Screens {
         shot("checking", place: moved) { $0.busy = "Waiting for BlueBubbles to answer, 12 seconds"; $0.progress = 0.06 }
         shot("checking-address", place: moved) { $0.guide = .domain; $0.address = "messages.example.com"; $0.busy = "Trying https://messages.example.com, 4 seconds"; $0.progress = 0.55 }
         shot("closed", place: moved) { $0.screen = .result; $0.resumed = true; $0.checks = [Check(.problem, "BlueBubbles isn't open on this Mac. Click Check again to open it.", guide: .noAnswer), good[3]]; $0.security = safe }
+        shot("address", place: moved) { $0.guide = .noAddress }
+        shot("cloudflare", place: moved) { $0.address = "messages.example.com"; $0.domainZone = "example.com"; $0.domainReason = "Cloudflare answers at your address, but its connection doesn't lead to BlueBubbles on this Mac."; $0.guide = .cloudflare }
+        shot("cloudflare-wait", place: moved) { $0.address = "messages.example.com"; $0.domainZone = "example.com"; $0.domainReason = "Cloudflare answers at your address, but no Mac is connected to it."; $0.guide = .cloudflare; $0.busy = "Waiting for your browser, 14 seconds"; $0.progress = 0.32; $0.canceller = Canceller() }
+        shot("small-cloudflare", place: moved, size: NSSize(width: 600, height: 480)) { $0.address = "messages.example.com"; $0.domainZone = "example.com"; $0.domainReason = "Cloudflare answers at your address, but no Mac is connected to it."; $0.guide = .cloudflare }
         shot("tool-domain", place: moved) { $0.guide = .domain; $0.address = "messages.example.com" }
         shot("tool-domain-empty", place: moved) { $0.guide = .domain }
         shot("tool-domain-refused", place: moved) { $0.guide = .domain; $0.address = "messages.example.com"; $0.problem = "Another BlueBubbles server answers at https://messages.example.com. Turn it off, or point the address at this Mac. Nothing was changed." }

@@ -10,6 +10,8 @@ struct RootView: View {
                 else if model.guide == .phone { PhoneTool(model: model) }
                 else if model.guide == .password { PasswordTool(model: model) }
                 else if model.guide == .domain { DomainTool(model: model) }
+                else if model.guide == .cloudflare { CloudflareTool(model: model) }
+                else if model.guide == .noAddress { AddressTool(model: model) }
                 else if model.guide == .privateAPI { PrivateAPITool(model: model) }
                 else {
                 switch model.screen {
@@ -111,6 +113,7 @@ struct Footer: View {
                     Text(b).foregroundColor(Theme.muted)
                 }
                 Spacer()
+                if model.canceller != nil { Button { model.cancel() } label: { ButtonLabel("Cancel", .left) }.buttonStyle(MainButton(prominent: false)).keyboardShortcut(.cancelAction) }
             } else {
                 buttons
             }
@@ -135,11 +138,13 @@ struct Footer: View {
                 Button { model.guide = nil } label: { ButtonLabel("Done", .tick) }.buttonStyle(MainButton()).keyboardShortcut(.defaultAction)
             }
         } else if let tool = model.guide {
-            Button { model.guide = nil } label: { ButtonLabel("Back", .left) }.buttonStyle(MainButton(prominent: false)).keyboardShortcut(.cancelAction)
+            Button { model.guide = tool == .cloudflare ? .domain : nil } label: { ButtonLabel("Back", .left) }.buttonStyle(MainButton(prominent: false)).keyboardShortcut(.cancelAction)
             Spacer()
             switch tool {
+            case .cloudflare:
+                Button { model.connectCloudflare() } label: { ButtonLabel("Connect it for me", .right) }.buttonStyle(MainButton())
             case .domain:
-                Button { model.saveAddress() } label: { ButtonLabel("Save and check", .right) }.buttonStyle(MainButton()).disabled(!model.addressIsReady)
+                Button { model.saveAddress() } label: { ButtonLabel("Connect", .right) }.buttonStyle(MainButton()).disabled(!model.addressIsReady)
             case .password:
                 Button { model.savePassword() } label: { ButtonLabel("Save and check", .right) }.buttonStyle(MainButton()).disabled(!model.passwordIsReady)
             case .privateAPI:
@@ -193,27 +198,14 @@ struct ChooseView: View {
     var body: some View {
         Page(title: "Which Mac is this?", text: "Open this app on both Macs, on the same network. Start with the old one.") {
             VStack(spacing: 12) {
-                choice(.tower, "The old Mac", "BlueBubbles runs here now. It keeps running until the new Mac is ready.") { model.beOld() }
-                choice(.desktop, "The new Mac", "BlueBubbles is moving here.") { model.beNew() }
+                Choice(.tower, "The old Mac", "BlueBubbles runs here now. It keeps running until the new Mac is ready.") { model.beOld() }
+                Choice(.desktop, "The new Mac", "BlueBubbles is moving here.") { model.beNew() }
                 if model.place.isServing {
-                    choice(.good, "Check BlueBubbles on this Mac", "Already moved? See that it works, and fix what doesn't.") { model.resume() }
+                    Choice(.good, "Check BlueBubbles on this Mac", "Already moved? See that it works, and fix what doesn't.") { model.resume() }
                 }
             }.disabled(model.busy != nil)
             HelpButton("How the move works") { model.guide = .overview }
         }
-    }
-    private func choice(_ icon: Icon, _ title: String, _ text: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 16) {
-                IconView(icon: icon, size: 32).foregroundColor(Theme.accent)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.system(size: 15, weight: .semibold))
-                    Text(text).foregroundColor(Theme.muted).fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer()
-                IconView(icon: .right).foregroundColor(Theme.muted)
-            }.panel().contentShape(Rectangle())
-        }.buttonStyle(.plain)
     }
 }
 
@@ -412,5 +404,23 @@ struct CheckRow: View {
                 else { HelpButton("Fix this", icon: .wrench) { help(g) }.fixedSize() }
             }
         }
+    }
+}
+
+struct Choice: View {
+    let icon: Icon, title: String, text: String, action: () -> Void
+    init(_ icon: Icon, _ title: String, _ text: String, _ action: @escaping () -> Void) { self.icon = icon; self.title = title; self.text = text; self.action = action }
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 16) {
+                IconView(icon: icon, size: 32).foregroundColor(Theme.accent)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.system(size: 15, weight: .semibold))
+                    Text(text).foregroundColor(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                IconView(icon: .right).foregroundColor(Theme.muted)
+            }.panel().contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 }

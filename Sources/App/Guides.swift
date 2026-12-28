@@ -16,14 +16,14 @@ struct Guide {
     static func of(_ id: GuideID, macOS: Int, appleChip: Bool = false, port: String = "1234") -> Guide? {
         let settings = macOS >= 13 ? "Settings" : "Preferences"
         let ngrok = [
-            Step("Make a free ngrok account", "ngrok gives this Mac an address your phone can reach from anywhere. Sign up, or sign in if you have an account." + (id == .useNgrok ? " Have your own domain? You don't need ngrok. Go back and choose Use your own domain." : ""),
+            Step("Make a free ngrok account", "ngrok gives this Mac an address your phone can reach from anywhere. Sign up, or sign in if you have an account.",
                  .icons([.desktop, .right, .globe, .right, .phone]), ("Open ngrok", .web("https://dashboard.ngrok.com/get-started/your-authtoken"))),
             Step("Click the link in ngrok's email", "It proves the address is yours. The token may not work until you've done this.", .icons([.envelope])),
             Step("Copy your authtoken", "On ngrok's site, open Your Authtoken in the menu on the left and click Copy. Don't use an API key: it looks similar, but it won't work.",
                  .field("Your Authtoken", "••••••••••••••••••••"), ("Open that page", .web("https://dashboard.ngrok.com/get-started/your-authtoken"))),
         ]
         switch id {
-        case .phone, .password, .privateAPI, .domain: return nil
+        case .noAddress, .phone, .password, .privateAPI, .domain, .cloudflare: return nil
         case .overview:
             return Guide(title: "How the move works", steps: [
                 Step("Open this app on both Macs", "Put them on the same Wi-Fi or network, and use the same version of this app on each.", .icons([.tower, .desktop])),
@@ -70,7 +70,7 @@ struct Guide {
                 Step("Paste it here", "The app saves it in BlueBubbles, restarts it and checks that your devices can connect.", .icons([.key, .right, .good]))])
         case .ownAddress:
             return Guide(title: "Use your own address", steps: [
-                Step("Is this really for you?", "Choose this only if you already run a domain or know your way around your router. Otherwise, ngrok is much easier.", .icons([.globe])),
+                Step("Is this really for you?", "Choose this if you have your own domain. If it's with Cloudflare, type the address and skip the rest of these steps: the app can connect it for you at the end.", .icons([.globe])),
                 Step("Send the traffic to this Mac", "In your router, forward the port to \(port) on this Mac. If it went to the old Mac, change it to this one.", .icons([.globe, .right, .desktop])),
                 Step("Use https", "Put a reverse proxy with a certificate in front, such as Caddy. With plain http, your password travels unprotected.", .icons([.lock])),
                 Step("Type the full address", "Start with https:// and add the port at the end if it needs one.", .field("Your address", "https://messages.example.com")),
@@ -80,12 +80,6 @@ struct Guide {
                 Step("Look at the BlueBubbles window", "It may be waiting for an answer. If macOS asks to let it control Messages or use the network, allow it.", .icons([.chat]), ("Open BlueBubbles", .server)),
                 Step("Wait a minute, then check again", "The first start is the slowest. Close this and click Check again.", .icons([.again])),
                 Step("Still nothing? Restart this Mac", "Then open this app and choose Check BlueBubbles on this Mac.", .icons([.power])),
-            ])
-        case .noAddress:
-            return Guide(title: "Your address isn't answering", steps: [
-                Step("Point it at this Mac", "Your router or domain may still lead to the old Mac. Change it to this one. If you use a Cloudflare tunnel, make sure it's running.", .icons([.globe, .right, .desktop])),
-                Step("Try it on your phone", "Turn Wi-Fi off first. Some routers can't reach their own address from inside your home, so it may already work.", .icons([.phone])),
-                Step("Or let ngrok do it", "It gives this Mac a new address, with nothing to set up in your router.", .icons([.globe]), ("Use ngrok instead", .guide(.useNgrok))),
             ])
         case .firebase:
             let page = "https://docs.bluebubbles.app/server/installation-guides/manual-setup"

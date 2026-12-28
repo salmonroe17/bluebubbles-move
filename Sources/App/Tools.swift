@@ -45,13 +45,37 @@ struct PhoneTool: View {
     }
 }
 
+struct AddressTool: View {
+    @ObservedObject var model: MoveModel
+    var body: some View {
+        Page(title: "How should your devices connect?", text: "This Mac needs an address your phone can reach from anywhere. The app sets up either one.") {
+            Choice(.globe, "My own domain", "Your address never changes. Best if you already have a domain with Cloudflare.") { model.guide = .domain }
+            Choice(.key, "ngrok", "Free, with 1 GB of data a month. You need an ngrok account.") { model.guide = .useNgrok }
+        }
+    }
+}
+
 struct DomainTool: View {
     @ObservedObject var model: MoveModel
     var body: some View {
-        Page(title: "Use your own domain", text: "Your address stays the same for good, and you don't need ngrok. The domain has to lead to this Mac already, for example through a Cloudflare tunnel.") {
+        Page(title: "Use your own domain", text: "Type the address you want your devices to use. The app finds out where it leads, and connects it to this Mac if it doesn't already.") {
             PictureView(picture: .icons([.phone, .right, .globe, .right, .desktop]))
             TextField("messages.example.com", text: $model.address).entry().disabled(model.busy != nil)
-            Text("The app stops BlueBubbles for a moment to make sure the address leads here. Then it saves the address, starts BlueBubbles and checks that it works.")
+            Text("Moved from another Mac? Use the same address as before, so your devices don't need changing.")
+                .foregroundColor(Theme.muted).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct CloudflareTool: View {
+    @ObservedObject var model: MoveModel
+    private var zone: String { model.domainZone }
+    var body: some View {
+        Page(title: "The app can connect it", text: model.domainReason) {
+            PictureView(picture: .window("Authorize Cloudflare Tunnel", [.init(zone, .globe, hot: true), .init("Authorize", .tick, hot: true)]))
+            Text("Your browser opens Cloudflare. Sign in, click \(zone), then click Authorize. The app does the rest.")
+                .font(.system(size: 14)).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+            Text("This downloads Cloudflare's own tool (cloudflared, 20 MB) from its GitHub page. \(model.addressHost) will lead to this Mac, and to nothing else.")
                 .foregroundColor(Theme.muted).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
         }
     }

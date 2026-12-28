@@ -118,6 +118,46 @@ background {
         try new.setOwnAddress("https://made-up.invalid")
         expect(s["proxy_service"] == "dynamic-dns" && s["server_address"] == "https://made-up.invalid", "your own domain is saved")
         expect(new.check(wait: 1).contains { !$0.good && $0.text.contains("Couldn't reach https://made-up.invalid") }, "a domain that doesn't answer is reported")
+        // Cloudflare, with a stand-in for its tool
+        let fake = root + "/cloudflared", calls = root + "/cloudflared.log"
+        try """
+        #!/bin/zsh
+        print -r -- "$*" >> '\(calls)'
+        case "$*" in
+          *login*) [[ -e '\(root)/slow' ]] && exec sleep 30; [[ -e '\(root)/refuse' ]] && exit 1; mkdir -p $HOME/.cloudflared; print cert > $HOME/.cloudflared/cert.pem ;;
+          *create*) print '{"TunnelID":"1111-2222","TunnelSecret":"x"}' > "${@[-2]}" ;;
+          *route*) [[ -e '\(root)/other' ]] && print "Added CNAME ${@[-1]}.other.org which will route" >&2 || print "Added CNAME ${@[-1]} which will route" >&2 ;;
+        esac
+        """.write(toFile: fake, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake)
+        var cf = new; cf.tunnelOverride = fake
+        let here = "http://localhost:\(port)", fm2 = FileManager.default
+        func called() -> String { (try? String(contentsOfFile: calls, encoding: .utf8)) ?? "" }
+        func keys() -> [String] { ((try? fm2.contentsOfDirectory(atPath: cf.tunnelFolder)) ?? []).filter { $0.hasSuffix(".json") } }
+        let found = try cf.look(at: here)
+        expect(found == .answers, "a working address is recognised")
+        fails("a domain outside Cloudflare is explained") { _ = try cf.look(at: "https://made-up.invalid") }
+        fm2.createFile(atPath: root + "/refuse", contents: nil)
+        fails("no sign-in changes nothing") { try cf.setUpTunnel(here, wait: 1, cancel: Canceller()) { _, _ in } }
+        expect(!called().contains("create"), "and no tunnel is made")
+        try fm2.removeItem(atPath: root + "/refuse"); fm2.createFile(atPath: root + "/other", contents: nil)
+        fails("signing in for another domain is caught") { try cf.setUpTunnel(here, wait: 1, cancel: Canceller()) { _, _ in } }
+        expect(called().contains("delete -f 1111-2222") && keys().isEmpty, "and its tunnel is removed")
+        try fm2.removeItem(atPath: root + "/other"); fm2.createFile(atPath: root + "/slow", contents: nil)
+        let stop = Canceller(), began = Date()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) { stop.cancel() }
+        fails("waiting for the browser can be cancelled") { try cf.setUpTunnel(here, wait: 1, cancel: stop) { _, _ in } }
+        expect(Date().timeIntervalSince(began) < 10, "and it stops at once")
+        try fm2.removeItem(atPath: root + "/slow")
+        try cf.setUpTunnel(here, wait: 5, cancel: Canceller()) { _, _ in }
+        try cf.setUpTunnel(here, wait: 5, cancel: Canceller()) { _, _ in }
+        let yml = try String(contentsOfFile: cf.tunnelFolder + "/config.yml", encoding: .utf8)
+        expect(yml.contains("hostname: \"localhost\"") && yml.contains("http://127.0.0.1:\(port)"), "the tunnel leads to BlueBubbles on this Mac")
+        expect(called().contains("route dns --overwrite-dns 1111-2222 localhost"), "the domain is pointed at it")
+        let keyMode = try keys().first.map { try fm2.attributesOfItem(atPath: cf.tunnelFolder + "/" + $0)[.posixPermissions] as? Int }
+        expect(keys().count == 1 && keyMode == 0o600, "only one key is kept, and only you can read it")
+        expect(log(new).contains("bootstrap gui/\(getuid()) \(cf.tunnelAgent)"), "the connection is kept running")
+        expect(!fm2.fileExists(atPath: cf.home + "/.cloudflared"), "the sign-in isn't kept")
         try new.setNgrokToken("fresh")
         expect(try Settings(new.db)["ngrok_key"] == "fresh" && fm.fileExists(atPath: new.agent), "a new token is saved and the server started again")
         try s.set("server_address", "http://localhost:\(port)")
@@ -142,6 +182,7 @@ background {
         try open.setPrivateAPI(true)
         expect(open.privateAPIIsOn && open.check(wait: 5).contains { $0.level == .good && $0.text.contains("Private API is connected") }, "Private API turns on and is checked")
         expect(open.securityChecks().contains { $0.guide == .privateAPI && $0.level == .advice }, "SIP being off is pointed out")
+        expect(new.check(wait: 5).contains { !$0.good && $0.text.contains("until SIP is off") }, "Private API with SIP on is explained")
         try open.setPrivateAPI(false)
         expect(!new.privateAPIIsOn, "and it can be turned off again")
 

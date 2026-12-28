@@ -3,10 +3,10 @@ import Foundation
 /// Help the app can show. The words are in Guides.swift.
 enum GuideID: String, CaseIterable {
     case overview, messages, access, forwarding, ngrok, ownAddress
-    case noAnswer, noAddress, useNgrok, firebase
+    case noAnswer, useNgrok, firebase
     case encryption, oldMacOS, updateServer, afterwards, recoveryOff, recoveryOn
     // Screens that do the work themselves. They're in Tools.swift.
-    case phone, password, privateAPI, domain
+    case noAddress, phone, password, privateAPI, domain, cloudflare
 }
 
 enum Version {

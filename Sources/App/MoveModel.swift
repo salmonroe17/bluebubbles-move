@@ -14,7 +14,7 @@ final class MoveModel: ObservableObject {
         didSet {
             problem = nil; step = 0; showsCode = false; newPassword = ""
             if [.phone, .privateAPI].contains(guide) { readServer() }
-            if guide == .domain { readServer(); if usesNgrok { address = "" } }
+            if guide == .domain && oldValue != .cloudflare { readServer(); if usesNgrok { address = "" } }
         }
     }
     @Published var step = 0
@@ -22,6 +22,9 @@ final class MoveModel: ObservableObject {
     // Tools
     @Published var showsCode = false
     @Published var phoneCode = ""
+    @Published var domainReason = ""
+    @Published var domainZone = ""
+    @Published var canceller: Canceller?
     @Published var newPassword = ""
     @Published var sipOff = false
     @Published var apiOn = false
@@ -74,7 +77,7 @@ final class MoveModel: ObservableObject {
             var failure: String?
             do { try body() } catch { failure = error.localizedDescription }
             DispatchQueue.main.async {
-                self.busy = nil; self.progress = nil
+                self.busy = nil; self.progress = nil; self.canceller = nil
                 if let f = failure { self.problem = f } else { then() }
             }
         }
@@ -197,7 +200,7 @@ final class MoveModel: ObservableObject {
     func checkAgain() {
         // macOS only applies Full Disk Access when an app starts.
         let place = self.place, restart = checks.contains { !$0.good && $0.guide == .access }
-        check("Checking that it works") { if restart { _ = try place.stopServer() }; try place.startServer() }
+        check("Checking that it works") { if restart { _ = try place.stopServer() }; try place.startServer(); try place.resumeTunnel() }
     }
 
     func saveToken() {
@@ -231,15 +234,39 @@ final class MoveModel: ObservableObject {
     }
 
     /// Opens a walkthrough, or the one that fits how this Mac connects.
-    func help(_ id: GuideID) { guide = id == .noAddress && usesNgrok ? .useNgrok : id }
+    func help(_ id: GuideID) { guide = id == .noAddress && service(is: "dynamic-dns") ? .domain : id }
     var walkthrough: Guide? { guide.flatMap { Guide.of($0, macOS: place.macOS, appleChip: place.isAppleChip) } }
     var wantsToken: Bool { guide == .useNgrok && step == (walkthrough?.steps.count ?? 0) - 1 }
     var passwordIsReady: Bool { Password.isStrong(newPassword) }
 
     func saveAddress() {
-        let place = self.place, a = cleanAddress
-        check("Switching to your address") { try place.setOwnAddress(a) }
+        let place = self.place, a = cleanAddress, name = addressHost
+        var why: String?, zone = "", checks: [Check] = [], security: [Check] = []
+        let wait = checkWait
+        work("Looking at your address", {
+            switch try place.look(at: a) {
+            case .needsTunnel(let reason): why = reason; zone = place.cloudflareZone(name) ?? name; return
+            case .answers: break
+            }
+            self.main { self.busy = "Making sure it leads to this Mac" }
+            do { try place.setOwnAddress(a) } catch let e as AnotherServer { why = e.errorDescription; zone = place.cloudflareZone(name) ?? name; return }
+            checks = place.check(wait: wait, step: self.show); security = place.securityChecks()
+        }, then: {
+            if let w = why { self.domainReason = w; self.domainZone = zone; self.guide = .cloudflare; return }
+            self.checks = checks; self.security = security; self.screen = .result; self.guide = nil
+        })
     }
+    func connectCloudflare() {
+        let place = self.place, a = cleanAddress, c = Canceller()
+        canceller = c
+        check("Connecting your domain") {
+            try place.setUpTunnel(a, cancel: c, step: self.show)
+            self.main { self.canceller = nil; self.progress = nil; self.busy = "Saving your address" }
+            try place.setOwnAddress(a)
+        }
+    }
+    func cancel() { canceller?.cancel(); canceller = nil; busy = "Stopping" }
+    var addressHost: String { URL(string: cleanAddress)?.host ?? "" }
     func savePassword() {
         let place = self.place, p = newPassword
         check("Changing the password", then: .phone) { try place.setPassword(p) }
@@ -262,7 +289,8 @@ final class MoveModel: ObservableObject {
         resumed = true; guide = .privateAPI
     }
 
-    var usesNgrok: Bool { ((try? Settings(place.db, readOnly: true))?["proxy_service"] ?? "") == "ngrok" }
+    var usesNgrok: Bool { service(is: "ngrok") }
+    private func service(is name: String) -> Bool { (try? Settings(place.db, readOnly: true))?["proxy_service"] == name }
 
     func open(_ target: Guide.Target) {
         switch target {

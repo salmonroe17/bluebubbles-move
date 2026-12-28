@@ -53,7 +53,7 @@ extension Place {
     func setOwnAddress(_ address: String) throws {
         try changeSettings {
             if http(address + "/api/v1/ping") == "401" {
-                throw Problem("Another BlueBubbles server answers at \(address). Turn it off, or point the address at this Mac. Nothing was changed.")
+                throw AnotherServer()
             }
             try $0.set("proxy_service", "dynamic-dns")
             try $0.set("server_address", address)

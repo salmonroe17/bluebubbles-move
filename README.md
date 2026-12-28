@@ -63,7 +63,8 @@ Already moved? Open the app again and choose **Check BlueBubbles on this Mac**.
 These change BlueBubbles' settings for you, restart it and check that it still works.
 
 - **Connect a phone:** makes the code to scan, with your address and password in it.
-- **Use your own domain:** switches BlueBubbles to it, after checking that it leads to this Mac.
+- **Use your own domain:** finds out where your address leads. If it's with Cloudflare and doesn't
+  reach this Mac, the app sets up the connection for you. You sign in and click Authorize.
 - **Change the server password:** makes a strong one and saves it.
 - **Private API:** for reactions and typing indicators. It needs Apple's SIP protection off, which
   makes the Mac less safe. The app prepares the Mac, restarts an Intel Mac into Recovery and
@@ -131,6 +132,9 @@ Run `./test.sh`, then `./build.sh`. The app and its zip are in `build`.
 
 Move BlueBubbles Move to the Trash on both Macs. To clear its one
 setting too, delete `~/Library/Preferences/ca.dezc.bluebubblesmove.plist`.
+
+If the app connected your own domain, that keeps working without it. Leave
+`~/Library/Application Support/BlueBubbles Move` where it is, because your address depends on it.
 
 This is a personal project and isn't made by the BlueBubbles team. Icons are from
 [Phosphor](https://phosphoricons.com) (MIT).
