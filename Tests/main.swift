@@ -104,7 +104,7 @@ background {
           def do_GET(s):
             p=urllib.parse.parse_qs(urllib.parse.urlparse(s.path).query).get('password',[''])[0]
             s.send_response(200 if p==want else 401); s.end_headers()
-            if 'info' in s.path and p==want: s.wfile.write(b'{"data":{"helper_connected":true}}')
+            if 'info' in s.path and p==want: s.wfile.write(b'{"data":{"helper_connected":true,"detected_imessage":"me"}}')
           def log_message(s,*a): pass
         http.server.HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()
         """
@@ -118,6 +118,16 @@ background {
         try new.setOwnAddress("https://made-up.invalid")
         expect(s["proxy_service"] == "dynamic-dns" && s["server_address"] == "https://made-up.invalid", "your own domain is saved")
         expect(new.check(wait: 1).contains { !$0.good && $0.text.contains("Couldn't reach https://made-up.invalid") }, "a domain that doesn't answer is reported")
+        // The checklist
+        func item(_ step: SetupStep, _ c: [Check], sip: Bool = false, api: Bool = false, _ t: Set<SetupStep> = []) -> SetupItem { Checklist.items(c, sipOff: sip, apiOn: api, ticked: t).first { $0.step == step }! }
+        let seen = new.check(wait: 1)
+        expect(item(.server, seen).state == .done && item(.messages, seen).state == .done, "the checklist ticks what the app can see")
+        expect(item(.address, seen).state == .problem && item(.address, seen).guide == .noAddress, "and offers a fix for what's broken")
+        expect(item(.address, []).state == .waiting, "nothing is ticked before it's checked")
+        expect(item(.sip, seen).guide == .recoveryOff && item(.privateAPI, seen).state == .waiting, "SIP comes before Private API")
+        expect(item(.sip, seen, sip: true).state == .done && item(.privateAPI, seen, sip: true).state == .todo, "and then Private API is next")
+        expect(item(.phone, seen).state == .todo && item(.phone, seen, [.phone]).state == .done, "you tick what the app can't see")
+        expect(Checklist.items(seen, sipOff: false, apiOn: false, ticked: []).count == SetupStep.groups.flatMap { $0.steps }.count, "every step is on the list")
         // Cloudflare, with a stand-in for its tool
         let fake = root + "/cloudflared", calls = root + "/cloudflared.log"
         try """
@@ -191,7 +201,9 @@ background {
         let fresh = Password.make()
         try new.setPassword(fresh)
         expect(fresh.count == 20 && Password.isStrong(fresh) && s["password"] == fresh, "a new password is saved")
-        expect(phoneLink(password: "a\"b", address: "https://x.example.com") == #"["a\"b","https://x.example.com"]"#, "the phone code matches BlueBubbles' own")
+        let google = #"{"project_info":{"project_id":"p","storage_bucket":"s","firebase_url":"https://f"},"client":[{"client_info":{"mobilesdk_app_id":"app"},"oauth_client":[{"client_id":"123-abc"}],"api_key":[{"current_key":"k"}]}]}"#
+        expect(phoneLink(password: "a\"b", address: "https://x.example.com", firebase: Data(google.utf8)) == #"["a\"b","https://x.example.com","p","s","k","https://f","123","app"]"#, "the phone code holds all eight values the phone reads")
+        expect(phoneLink(password: "a", address: "https://x.example.com") == #"["a","https://x.example.com",null,null,null,null,null,null]"#, "and works without notifications")
         try s.set("password", mine)
         expect(new.isServing && old.wasSwitchedOff && !old.isServing, "each Mac knows which one is working")
 

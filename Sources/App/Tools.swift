@@ -25,13 +25,13 @@ struct PhoneTool: View {
                         }
                     }.frame(width: 230, height: 230)
                     VStack(alignment: .leading, spacing: 14) {
-                        words("1", "Open BlueBubbles on the phone", "New install? Go through its setup until it asks for your server.")
-                        words("2", "Already set up?", "Look in Settings, under Server & Message Management, for the option to connect to the server again.")
-                        words("3", "Tap Scan QR Code", "Point it at this screen.")
+                        words("1", "New phone?", "Open BlueBubbles, go through its setup and tap Scan QR Code.")
+                        words("2", "Already set up?", "In its settings, open Server Management and tap Re-configure with BlueBubbles Server.")
+                        words("3", "Point the phone at this code", "The QR icon at the top of Server Management is something else. It shows a code instead of scanning one.")
                     }
                 }
                 HStack(spacing: 10) {
-                    Text("No camera? Type this address and your password: \(model.address)").textSelection(.enabled).foregroundColor(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                    Text("No camera? Hold your finger on Re-configure with BlueBubbles Server, then type your password and this address: \(model.address)").textSelection(.enabled).foregroundColor(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

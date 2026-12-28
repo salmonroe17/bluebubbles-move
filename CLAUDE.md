@@ -4,7 +4,7 @@ A native Mac app (Swift, SwiftUI) that moves a BlueBubbles server to another Mac
 
 ## Where things live
 
-- `Sources/Core`: no interface code. `Core.swift` reads and restores settings, installs, starts, stops and checks. `Care.swift` has the security advice and the update check. `PrivateAPI.swift` changes BlueBubbles' settings and prepares the Mac for Recovery. `Tunnel.swift` connects a person's own domain through Cloudflare. `Wire.swift` is the encrypted link between the Macs.
+- `Sources/Core`: no interface code. `Core.swift` reads and restores settings, installs, starts, stops and checks. `Care.swift` has the security advice and the update check. `PrivateAPI.swift` changes BlueBubbles' settings and prepares the Mac for Recovery. `Checklist.swift` is the list of setup steps and their status. `Tunnel.swift` connects a person's own domain through Cloudflare. `Wire.swift` is the encrypted link between the Macs.
 - `Sources/App`: the window. Colours, icons and shared controls are in `Theme.swift`, and the walkthroughs are in `Guides.swift`, with their drawings in `Pictures.swift`. `Tools.swift` has the screens that change BlueBubbles for the user.
 - `Tests/main.swift` runs a whole move on made-up Macs. `Tests/screens.swift` draws every screen to a folder.
 - `Resources/make-icon.swift` redraws the app icon from Phosphor shapes.

@@ -72,8 +72,16 @@ enum Password {
     static func isStrong(_ s: String) -> Bool { s.count >= 12 && s.contains { $0.isLetter } && s == s.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
-/// What BlueBubbles' own QR code holds: the password, then the address.
-func phoneLink(password: String, address: String) -> String {
-    let d = try? JSONSerialization.data(withJSONObject: [password, address], options: [.withoutEscapingSlashes])
+/// The code a phone scans: the password, the address and the six Firebase values for notifications.
+/// A phone that's already set up ignores a code with fewer than eight.
+func phoneLink(password: String, address: String, firebase: Data? = nil) -> String {
+    let o = firebase.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    let project = o?["project_info"] as? [String: Any], client = (o?["client"] as? [[String: Any]])?.first
+    let id = ((client?["oauth_client"] as? [[String: Any]])?.first?["client_id"] as? String)?.components(separatedBy: "-").first
+    let key = (client?["api_key"] as? [[String: Any]])?.first?["current_key"] as? String
+    let app = (client?["client_info"] as? [String: Any])?["mobilesdk_app_id"] as? String
+    let values: [String?] = [password, address, project?["project_id"] as? String, project?["storage_bucket"] as? String, key,
+                             project?["firebase_url"] as? String, id, app]
+    let d = try? JSONSerialization.data(withJSONObject: values.map { $0 as Any? ?? NSNull() }, options: [.withoutEscapingSlashes])
     return d.map { String(decoding: $0, as: UTF8.self) } ?? ""
 }

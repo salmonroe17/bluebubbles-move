@@ -46,17 +46,20 @@ to look for, with an orange outline around what to click, and a button opens the
 
 It stops BlueBubbles on the old Mac, starts it on the new one, and checks that it really works.
 
-![BlueBubbles is working: four checks passed, with Security and Set up more below them](docs/images/done.png)
+![The setup checklist: finished steps are ticked and the next one is highlighted](docs/images/done.png)
 
-- The server is running and your password works.
-- It can read your messages.
-- It has an address that answers.
-- Your notification setup came across.
+The **Setup checklist** then shows every step, what's done and what's left:
 
-If something isn't right, click **Fix this** beside it for the steps. If ngrok didn't accept your
-token, you can paste a new one there and the app puts it in for you.
+- **This Mac:** BlueBubbles is running, can read your messages, and has an address and notifications.
+- **Your phone:** connect it and test it.
+- **Private API:** turn off SIP, then turn Private API on. Skip this if you don't want reactions and
+  typing indicators.
+- **Finish:** restart the Mac, and later clear the old one.
 
-Already moved? Open the app again and choose **Check BlueBubbles on this Mac**.
+The app ticks what it can check, and you tick the rest. **Show me how** or **Fix this** takes you
+through each step, and the next one to do is highlighted.
+
+Already moved? Open the app again and choose **Setup checklist**.
 
 ## <img src="docs/images/icons/phone.svg" width="32" align="absmiddle" alt=""> The confusing parts, done for you
 

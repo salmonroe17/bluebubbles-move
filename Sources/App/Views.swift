@@ -180,10 +180,7 @@ struct Footer: View {
             if model.resumed { back(.choose) }
             else { Button { model.askGoBack = true } label: { ButtonLabel("Go back to the old Mac", .undo) }.buttonStyle(MainButton(prominent: false)) }
             Spacer()
-            Button { model.checkAgain() } label: { ButtonLabel("Check again", .again) }.buttonStyle(MainButton(prominent: !model.allGood))
-            if model.allGood {
-                Button { model.guide = .afterwards } label: { ButtonLabel("What to do next", .right) }.buttonStyle(MainButton())
-            }
+            Button { model.checkAgain() } label: { ButtonLabel("Check again", .again) }.buttonStyle(MainButton(prominent: false))
         }
         }
     }
@@ -201,7 +198,7 @@ struct ChooseView: View {
                 Choice(.tower, "The old Mac", "BlueBubbles runs here now. It keeps running until the new Mac is ready.") { model.beOld() }
                 Choice(.desktop, "The new Mac", "BlueBubbles is moving here.") { model.beNew() }
                 if model.place.isServing {
-                    Choice(.good, "Check BlueBubbles on this Mac", "Already moved? See that it works, and fix what doesn't.") { model.resume() }
+                    Choice(.good, "Setup checklist", "Already moved? See what's done, what's left and how to do each step.") { model.resume() }
                 }
             }.disabled(model.busy != nil)
             HelpButton("How the move works") { model.guide = .overview }
@@ -349,7 +346,16 @@ struct ResultView: View {
     @ObservedObject var model: MoveModel
     var body: some View {
         Page(title: title, text: text) {
-            list(model.checks)
+            if model.checks.contains(where: { $0.step == .server }) {
+                ForEach(SetupStep.groups, id: \.title) { g in
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(g.title).font(.system(size: 15, weight: .semibold))
+                        VStack(alignment: .leading, spacing: 16) {
+                            ForEach(model.items.filter { g.steps.contains($0.step) }) { SetupRow(model: model, item: $0) }
+                        }.panel()
+                    }
+                }
+            } else { list(model.checks) }
             if !model.security.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Security").font(.system(size: 15, weight: .semibold))
@@ -364,17 +370,16 @@ struct ResultView: View {
         model.allGood ? (model.resumed ? "BlueBubbles is working" : "BlueBubbles has moved") : (model.resumed ? "Something needs fixing" : "Almost there")
     }
     private var text: String {
-        if model.allGood { return "Your devices can use this Mac now. There are a few last things to do, so open What to do next." }
-        return "Click Fix this beside anything marked, and follow the steps." + (model.resumed ? "" : " BlueBubbles is off on the old Mac, and you can go back to it.")
+        if model.allGood { return "Your devices can use this Mac now. The highlighted button is the next thing to do." }
+        return "Start with the highlighted button, then click Check again." + (model.resumed ? "" : " BlueBubbles is off on the old Mac, and you can go back to it.")
     }
     private var more: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Set up more").font(.system(size: 15, weight: .semibold))
+            Text("Change something").font(.system(size: 15, weight: .semibold))
             VStack(alignment: .leading, spacing: 14) {
-                HelpButton("Connect a phone", icon: .qr) { model.guide = .phone }
                 HelpButton("Use your own domain", icon: .globe) { model.guide = .domain }
                 HelpButton("Change the server password", icon: .key) { model.guide = .password }
-                HelpButton("Private API: reactions and typing indicators", icon: .chat) { model.guide = .privateAPI }
+                if model.apiOn || model.sipOff { HelpButton("Turn off Private API or SIP", icon: .shield) { model.guide = .privateAPI } }
             }.panel()
         }
     }
@@ -382,6 +387,55 @@ struct ResultView: View {
         VStack(alignment: .leading, spacing: 14) {
             ForEach(checks) { c in CheckRow(check: c) { model.help($0) } }
         }.panel()
+    }
+}
+
+struct SetupRow: View {
+    @ObservedObject var model: MoveModel
+    let item: SetupItem
+    private var canTick: Bool { item.step.isTicked && item.state != .waiting || item.step == .messages && (item.state == .todo || model.ticked.contains(.messages)) }
+    private var title: String {
+        switch item.step {
+        case .server: return "BlueBubbles is running"
+        case .access: return "Turn on Full Disk Access"
+        case .messages: return "Sign in to Messages"
+        case .address: return "Give this Mac an address"
+        case .notifications: return "Notifications"
+        case .phone: return "Connect your phone"
+        case .forwarding: return "Turn on Text Message Forwarding"
+        case .test: return "Test it with Wi-Fi off"
+        case .sip: return "Turn SIP off"
+        case .privateAPI: return "Turn on Private API"
+        case .phoneAPI: return "Turn it on in the phone app too"
+        case .restart: return "Restart this Mac"
+        case .clear: return "Clear the old Mac"
+        }
+    }
+    private var status: String {
+        switch item.state { case .done: return "Done"; case .todo: return "Not done"; case .problem: return "Needs fixing"; case .waiting: return "Not yet" }
+    }
+    private var mark: some View {
+        let done = item.state == .done
+        let icon: Icon = item.state == .problem ? .attention : canTick ? (done ? .boxOn : .boxOff) : done ? .good : .radioOff
+        return IconView(icon: icon, size: 22, filled: done || item.state == .problem)
+            .foregroundColor(done ? Theme.safe : item.state == .problem ? Theme.caution : Theme.muted)
+    }
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            if canTick {
+                Button { model.tick(item.step, item.state != .done) } label: { mark.contentShape(Rectangle()) }
+                    .buttonStyle(.plain).accessibilityLabel(title).accessibilityValue(status)
+            } else { mark.accessibilityHidden(false).accessibilityLabel(status) }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 14, weight: .semibold))
+                if item.text != "Done" { Text(item.text).foregroundColor(Theme.muted).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+            }.opacity(item.state == .waiting ? 0.6 : 1)
+            Spacer(minLength: 8)
+            if item.guide != nil && item.state != .done && item.state != .waiting {
+                Button(item.state == .problem ? "Fix this" : "Show me how") { model.open(item) }
+                    .buttonStyle(MainButton(prominent: item.step == model.next)).fixedSize()
+            }
+        }
     }
 }
 

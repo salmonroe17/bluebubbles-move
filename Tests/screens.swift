@@ -22,14 +22,19 @@ enum Screens {
             v.cacheDisplay(in: v.bounds, to: r)
             try! r.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "\(out)/\(name).png"))
         }
-        let good = [Check(.good, "The server is running and your password works"), Check(.good, "It can read your messages"),
-                    Check(.good, "Your devices can reach it at https://messages.example.com"), Check(.good, "Notifications (Firebase) came across")]
+        let good = [Check(.good, "The server is running and your password works", step: .server), Check(.good, "It can read your messages", step: .access), Check(.good, "Messages is signed in", step: .messages),
+                    Check(.good, "Your devices can reach it at https://messages.example.com", step: .address), Check(.good, "Notifications (Firebase) came across", step: .notifications)]
         let safe = [Check(.good, "Your server password is long"), Check(.good, "The connection to your devices is encrypted"),
                     Check(.advice, "macOS 13 no longer gets regular security updates from Apple", guide: .oldMacOS)]
         let notes = ["This Mac may still go to sleep. Turn that off in its Energy settings.",
                      "FileVault is on, so after a restart BlueBubbles stays off until someone logs in.",
                      "Private API was on. It's off here until you set it up on this Mac."]
         shot("choose") { _ in }
+        let tall = NSSize(width: 600, height: 1500)
+        shot("list-new", size: tall) { $0.resumed = true; $0.screen = .result; $0.checks = good.filter { $0.step != .messages }; $0.security = safe }
+        shot("list-problem", size: tall) { $0.resumed = true; $0.screen = .result; $0.checks = [good[0], good[1], good[2], Check(.problem, "It has no address yet, so your devices can't connect", guide: .noAddress, step: .address), good[4]]; $0.security = safe }
+        shot("list-half", place: Place(home: "/nowhere", app: "/nowhere/BlueBubbles.app", macOS: 13, pretendLog: "/dev/null", sipOverride: true), size: tall) { $0.resumed = true; $0.screen = .result; $0.checks = good; $0.security = safe; $0.ticked = [.phone, .forwarding, .test] }
+        shot("list-closed", size: tall) { $0.resumed = true; $0.screen = .result; $0.checks = [Check(.problem, "BlueBubbles isn't open on this Mac. Click Check again to open it.", guide: .noAnswer, step: .server), good[4]]; $0.security = safe }
         for (n, size) in [("small", NSSize(width: 600, height: 480)), ("large", NSSize(width: 1300, height: 850))] {
             shot(n + "-choose", size: size) { $0.newVersion = "9.9.9" }
             shot(n + "-done", size: size) { $0.screen = .result; $0.checks = good; $0.security = safe; $0.newVersion = "9.9.9" }
@@ -49,7 +54,7 @@ enum Screens {
         shot("yours-notes") { $0.screen = .yours; $0.didMessages = true; $0.didAccess = true; $0.notes = notes }
         shot("done") { $0.screen = .result; $0.checks = good; $0.security = safe }
         shot("attention") { m in m.screen = .result; m.notes = [notes[2]]
-            m.checks = [good[0], good[1], Check(.problem, "ngrok didn't accept your token, so your devices can't connect", guide: .noAddress), good[3]]
+            m.checks = [good[0], good[1], Check(.problem, "ngrok didn't accept your token, so your devices can't connect", guide: .noAddress, step: .address), good[4]]
             m.security = [Check(.advice, "Your server password is short. BlueBubbles doesn't limit guesses, so make it longer.", guide: .password), safe[2]] }
         // A Mac that has already moved, using ngrok.
         let home = NSTemporaryDirectory() + "bbmove-screens"
@@ -61,7 +66,7 @@ enum Screens {
         shot("fix-token", place: moved) { $0.screen = .result; $0.guide = .useNgrok; $0.step = 3; $0.token = "example" }
         shot("checking", place: moved) { $0.busy = "Waiting for BlueBubbles to answer, 12 seconds"; $0.progress = 0.06 }
         shot("checking-address", place: moved) { $0.guide = .domain; $0.address = "messages.example.com"; $0.busy = "Trying https://messages.example.com, 4 seconds"; $0.progress = 0.55 }
-        shot("closed", place: moved) { $0.screen = .result; $0.resumed = true; $0.checks = [Check(.problem, "BlueBubbles isn't open on this Mac. Click Check again to open it.", guide: .noAnswer), good[3]]; $0.security = safe }
+        shot("closed", place: moved) { $0.screen = .result; $0.resumed = true; $0.checks = [Check(.problem, "BlueBubbles isn't open on this Mac. Click Check again to open it.", guide: .noAnswer, step: .server), good[4]]; $0.security = safe }
         shot("address", place: moved) { $0.guide = .noAddress }
         shot("cloudflare", place: moved) { $0.address = "messages.example.com"; $0.domainZone = "example.com"; $0.domainReason = "Cloudflare answers at your address, but its connection doesn't lead to BlueBubbles on this Mac."; $0.guide = .cloudflare }
         shot("cloudflare-wait", place: moved) { $0.address = "messages.example.com"; $0.domainZone = "example.com"; $0.domainReason = "Cloudflare answers at your address, but no Mac is connected to it."; $0.guide = .cloudflare; $0.busy = "Waiting for your browser, 14 seconds"; $0.progress = 0.32; $0.canceller = Canceller() }
@@ -71,7 +76,10 @@ enum Screens {
         shot("tool-domain-refused", place: moved) { $0.guide = .domain; $0.address = "messages.example.com"; $0.problem = "Another BlueBubbles server answers at https://messages.example.com. Turn it off, or point the address at this Mac. Nothing was changed." }
         shot("tool-password", place: moved) { $0.guide = .password; $0.newPassword = "example-password-1234" }
         run("/usr/bin/sqlite3", [moved.db], input: "INSERT INTO config VALUES('password','made-up-example'),('server_address','https://made-up.example.com');")
-        shot("tool-phone", place: moved) { $0.guide = .phone; $0.showsCode = true }
+        shot("tool-phone", place: moved) { $0.guide = .phone; $0.showsCode = true
+            // As long as a real one, to see that it still scans.
+            let google = #"{"project_info":{"project_id":"example-project-ab12c","storage_bucket":"example-project-ab12c.appspot.com","firebase_url":"https://example-project-ab12c.firebaseio.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456789012:android:0123456789abcdef012345"},"oauth_client":[{"client_id":"123456789012-abc"}],"api_key":[{"current_key":"example-example-example-example-example"}]}]}"#
+            $0.phoneCode = phoneLink(password: "example-password-1234", address: "https://messages.example.com", firebase: Data(google.utf8)) }
         shot("tool-phone-hidden", place: moved) { $0.guide = .phone }
         for (n, sip, on) in [("start", false, false), ("ready", true, false), ("on", true, true)] {
             shot("tool-api-" + n, place: moved) { $0.guide = .privateAPI; $0.sipOff = sip; $0.apiOn = on }

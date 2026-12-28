@@ -48,7 +48,8 @@ final class MoveModel: ObservableObject {
     @Published var didAccess = false
     @Published var hadPrivateAPI = false
     @Published var notes: [String] = []
-    @Published var checks: [Check] = []
+    @Published var checks: [Check] = [] { didSet { readServer() } }
+    @Published var ticked = Set<SetupStep>()
     @Published var security: [Check] = []
     @Published var askGoBack = false
     /// Opened again after the move, so there's no link to the old Mac.
@@ -60,6 +61,23 @@ final class MoveModel: ObservableObject {
     private var awake: NSObjectProtocol?
 
     init(place: Place = .current()) { self.place = place }
+
+    // MARK: Checklist
+
+    private static let ticks = "ticked"
+    func loadTicks() { ticked = Set((UserDefaults.standard.stringArray(forKey: Self.ticks) ?? []).compactMap(SetupStep.init)) }
+    func tick(_ step: SetupStep, _ on: Bool) {
+        if on { ticked.insert(step) } else { ticked.remove(step) }
+        UserDefaults.standard.set(ticked.map(\.rawValue).sorted(), forKey: Self.ticks)
+    }
+    var items: [SetupItem] { Checklist.items(checks, sipOff: sipOff, apiOn: apiOn, ticked: ticked) }
+    /// The first thing left to do. Its button stands out.
+    var next: SetupStep? { items.first { $0.state == .problem }?.step ?? items.first { $0.state == .todo }?.step }
+    func open(_ item: SetupItem) {
+        guard let g = item.guide else { return }
+        help(g)
+        if g == .afterwards { step = item.step == .test ? 1 : item.step == .restart ? 2 : 3 }
+    }
 
     private var lastLook = Date.distantPast
     /// Runs whenever the app comes to the front, but asks GitHub once an hour at most.
@@ -191,11 +209,14 @@ final class MoveModel: ObservableObject {
             checks = place.check(wait: wait, step: self.show); security = place.securityChecks()
         }, then: {
             if let n = note { self.notes.append(n) }
+            SetupStep.allCases.filter { $0.isTicked }.forEach { self.tick($0, false) }
+            self.tick(.messages, true)
             if stopped { self.checks = checks; self.security = security; self.screen = .result }
         })
     }
 
-    var allGood: Bool { !checks.isEmpty && checks.allSatisfy { $0.good } }
+    /// Private API is optional, so it doesn't count here.
+    var allGood: Bool { !checks.isEmpty && checks.allSatisfy { $0.good || $0.step == .sip || $0.step == .privateAPI } }
 
     func checkAgain() {
         // macOS only applies Full Disk Access when an app starts.
@@ -229,7 +250,7 @@ final class MoveModel: ObservableObject {
     private func readServer() {
         let s = try? Settings(place.db, readOnly: true)
         address = s?["server_address"] ?? ""
-        phoneCode = phoneLink(password: s?["password"] ?? "", address: address)
+        phoneCode = phoneLink(password: s?["password"] ?? "", address: address, firebase: FileManager.default.contents(atPath: place.data + "/FCM/client.json"))
         sipOff = place.sipIsOff; apiOn = place.privateAPIIsOn
     }
 

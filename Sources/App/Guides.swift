@@ -79,7 +79,7 @@ struct Guide {
             return Guide(title: "The server isn't answering", steps: [
                 Step("Look at the BlueBubbles window", "It may be waiting for an answer. If macOS asks to let it control Messages or use the network, allow it.", .icons([.chat]), ("Open BlueBubbles", .server)),
                 Step("Wait a minute, then check again", "The first start is the slowest. Close this and click Check again.", .icons([.again])),
-                Step("Still nothing? Restart this Mac", "Then open this app and choose Check BlueBubbles on this Mac.", .icons([.power])),
+                Step("Still nothing? Restart this Mac", "Then open this app and open the Setup checklist.", .icons([.power])),
             ])
         case .firebase:
             let page = "https://docs.bluebubbles.app/server/installation-guides/manual-setup"

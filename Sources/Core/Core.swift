@@ -363,17 +363,27 @@ extension Place {
 
 struct Check: Equatable, Identifiable {
     enum Level { case good, advice, problem }
-    var level: Level, text: String, guide: GuideID?
+    var level: Level, text: String, guide: GuideID?, step: SetupStep?
     var id: String { text }
     /// Advice is worth reading but doesn't mean something is broken.
     var good: Bool { level != .problem }
-    init(_ level: Level, _ text: String, guide: GuideID? = nil) { self.level = level; self.text = text; self.guide = guide }
+    init(_ level: Level, _ text: String, guide: GuideID? = nil, step: SetupStep? = nil) { self.level = level; self.text = text; self.guide = guide; self.step = step }
 }
 
 extension Place {
+    /// A Mac can remember for half an hour that a new address doesn't exist. If this one can't be found,
+    /// a public lookup shows whether other devices can already reach it.
     func http(_ url: String, password: String? = nil, body: Bool = false) -> String {
+        let first = ask(url, password: password, body: body)
+        guard first == "000", let u = URL(string: url), let host = u.host, host.contains("."), host.contains(where: { $0.isLetter }),
+              let ip = run("/usr/bin/dig", ["+short", "+time=2", "+tries=1", "@1.1.1.1", host, "A"]).out.split(separator: "\n").last,
+              ip.range(of: #"^\d+(\.\d+){3}$"#, options: .regularExpression) != nil else { return first }
+        return ask(url, password: password, body: body, at: "\(host):\(u.port ?? (u.scheme == "http" ? 80 : 443)):\(ip)")
+    }
+    private func ask(_ url: String, password: String?, body: Bool, at place: String? = nil) -> String {
         func esc(_ s: String) -> String { s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") }
         var c = "url = \"\(esc(url))\"\nheader = \"ngrok-skip-browser-warning: 1\"\n"
+        if let p = place { c += "resolve = \"\(esc(p))\"\n" }
         if let p = password { c += "get\ndata-urlencode = \"password=\(esc(p))\"\n" }
         // Through stdin, so the password isn't in the process list.
         return run("/usr/bin/curl", ["-sk", "-m", "10"] + (body ? [] : ["-o", "/dev/null", "-w", "%{http_code}"]) + ["-K", "-"], input: c).out
@@ -387,7 +397,11 @@ extension Place {
         let port = s["socket_port"].isEmpty ? "1234" : s["socket_port"]
         let base = (s["use_custom_certificate"] == "1" ? "https" : "http") + "://localhost:\(port)/api/v1"
         var list: [Check] = []
-        func add(_ good: Bool, _ text: String, _ guide: GuideID? = nil) { list.append(Check(good ? .good : .problem, text, guide: good ? nil : guide)) }
+        func add(_ step: SetupStep, _ good: Bool, _ text: String, _ guide: GuideID? = nil) { list.append(Check(good ? .good : .problem, text, guide: good ? nil : guide, step: step)) }
+        func info() -> [String: Any]? {
+            let o = try? JSONSerialization.jsonObject(with: Data(http(base + "/server/info", password: s["password"], body: true).utf8)) as? [String: Any]
+            return o?["data"] as? [String: Any]
+        }
         func poll(_ seconds: Int, _ body: () -> Bool) -> Bool {
             let end = Date().addingTimeInterval(Double(seconds))
             repeat { if body() { return true }; sleep(1) } while Date() < end
@@ -403,15 +417,17 @@ extension Place {
             return closed
         }
         switch code {
-        case "200": add(true, "The server is running and your password works")
-        case "401": add(false, "The server refused your password", .password)
-        case _ where closed: add(false, "BlueBubbles isn't open on this Mac. Click Check again to open it.", .noAnswer)
-        default: add(false, "The server isn't answering", .noAnswer)
+        case "200": add(.server, true, "The server is running and your password works")
+        case "401": add(.server, false, "The server refused your password", .password)
+        case _ where closed: add(.server, false, "BlueBubbles isn't open on this Mac. Click Check again to open it.", .noAnswer)
+        default: add(.server, false, "The server isn't answering", .noAnswer)
         }
         if code == "200" {
             steps.begin("Checking that it can read your messages", 0.4, 0.5, 10)
             let reads = http(base + "/chat/count", password: s["password"]) == "200"
-            add(reads, reads ? "It can read your messages" : "It can't read your messages. It needs Full Disk Access.", .access)
+            add(.access, reads, reads ? "It can read your messages" : "It can't read your messages. It needs Full Disk Access.", .access)
+            // Only said when BlueBubbles finds an account. Not finding one doesn't mean Messages is signed out.
+            if reads, let who = info()?["detected_imessage"] as? String, !who.isEmpty { add(.messages, true, "Messages is signed in") }
             var address = ""
             // No password is sent here. A 401 means BlueBubbles itself replied.
             // A fixed address works at once or not at all, so it needs less time than a new ngrok one.
@@ -425,25 +441,24 @@ extension Place {
                 return refused || !address.isEmpty && http(address + "/api/v1/ping") == "401"
             }
             let reached = answered && !refused
-            if reached { add(true, "Your devices can reach it at \(address)") }
-            else if address.isEmpty { add(false, s["proxy_service"] == "ngrok" && s["ngrok_key"].isEmpty
+            if reached { add(.address, true, "Your devices can reach it at \(address)") }
+            else if address.isEmpty { add(.address, false, s["proxy_service"] == "ngrok" && s["ngrok_key"].isEmpty
                 ? "ngrok didn't accept your token, so your devices can't connect" : "It has no address yet, so your devices can't connect", .noAddress) }
-            else { add(false, "Couldn't reach \(address) from this Mac", .noAddress) }
+            else { add(.address, false, "Couldn't reach \(address) from this Mac", .noAddress) }
         }
         if code == "200" && s["enable_private_api"] == "1" && !sipIsOff {
-            add(false, "Private API is on, but it can't work until SIP is off", .privateAPI)
+            add(.sip, false, "Private API is on, but it can't work until SIP is off", .privateAPI)
         } else if code == "200" && s["enable_private_api"] == "1" {
             steps.begin("Waiting for Private API to connect", 0.8, 0.95, wait)
             let connected = poll(wait) {
-                let o = try? JSONSerialization.jsonObject(with: Data(http(base + "/server/info", password: s["password"], body: true).utf8)) as? [String: Any]
-                return (o?["data"] as? [String: Any])?["helper_connected"] as? Bool == true
+                info()?["helper_connected"] as? Bool == true
             }
-            add(connected, connected ? "Private API is connected to Messages" : "Private API is on, but it isn't connected to Messages. Make sure Messages is signed in, then check again.", .privateAPI)
+            add(.privateAPI, connected, connected ? "Private API is connected to Messages" : "Private API is on, but it isn't connected to Messages. Make sure Messages is signed in, then check again.", .privateAPI)
         }
         steps.begin("Checking notifications and security", 0.95, 1, 5)
         let fm = FileManager.default
         let firebase = fm.fileExists(atPath: data + "/FCM/client.json") && fm.fileExists(atPath: data + "/FCM/server.json")
-        add(firebase, firebase ? "Notifications (Firebase) came across" : "Notifications aren't set up", .firebase)
+        add(.notifications, firebase, firebase ? "Notifications (Firebase) came across" : "Notifications aren't set up", .firebase)
         return list
     }
 }
