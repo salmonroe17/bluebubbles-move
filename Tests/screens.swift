@@ -8,15 +8,15 @@ enum Screens {
         let out = CommandLine.arguments[1]
         _ = NSApplication.shared
         for f in ["Phosphor", "Phosphor-Fill"] { CTFontManagerRegisterFontsForURL(URL(fileURLWithPath: "Resources/\(f).ttf") as CFURL, .process, nil) }
-        func shot(_ name: String, place: Place? = nil, _ set: (MoveModel) -> Void) {
+        func shot(_ name: String, place: Place? = nil, size: NSSize = NSSize(width: 600, height: 640), _ set: (MoveModel) -> Void) {
             let m = MoveModel(place: place ?? Place(home: "/nowhere", app: "/nowhere/BlueBubbles.app", macOS: 13, pretendLog: "/dev/null", sipOverride: false))
             set(m)
             let v = NSHostingView(rootView: RootView(model: m))
-            v.frame = NSRect(x: 0, y: 0, width: 600, height: 640)
+            v.frame = NSRect(origin: .zero, size: size)
             let w = NSWindow(contentRect: v.frame, styleMask: [.titled], backing: .buffered, defer: false)
             w.appearance = NSAppearance(named: .darkAqua); w.contentView = v
             RunLoop.main.run(until: Date().addingTimeInterval(0.08)); v.layoutSubtreeIfNeeded()
-            let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1200, pixelsHigh: 1280, bitsPerSample: 8, samplesPerPixel: 4,
+            let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width) * 2, pixelsHigh: Int(size.height) * 2, bitsPerSample: 8, samplesPerPixel: 4,
                                      hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
             r.size = v.bounds.size
             v.cacheDisplay(in: v.bounds, to: r)
@@ -30,6 +30,12 @@ enum Screens {
                      "FileVault is on, so after a restart BlueBubbles stays off until someone logs in.",
                      "Private API was on. It's off here until you set it up on this Mac."]
         shot("choose") { _ in }
+        for (n, size) in [("small", NSSize(width: 600, height: 480)), ("large", NSSize(width: 1300, height: 850))] {
+            shot(n + "-choose", size: size) { $0.newVersion = "9.9.9" }
+            shot(n + "-done", size: size) { $0.screen = .result; $0.checks = good; $0.security = safe; $0.newVersion = "9.9.9" }
+            shot(n + "-guide", size: size) { $0.guide = .access; $0.step = 1; $0.newVersion = "9.9.9" }
+            shot(n + "-api", size: size) { $0.guide = .privateAPI }
+        }
         shot("choose-problem") { $0.beOld() }
         shot("code-old") { $0.screen = .old; $0.hostCode = "K7QMWX4PR9TB" }
         shot("old-off") { $0.screen = .old; $0.oldState = .off }
@@ -38,7 +44,7 @@ enum Screens {
         shot("connection") { $0.screen = .connection; $0.service = "cloudflare" }
         shot("connection-own") { $0.screen = .connection; $0.service = "zrok"; $0.useOwn = true; $0.address = "https://messages.example.com" }
         shot("connection-same") { $0.screen = .connection; $0.service = "ngrok" }
-        shot("downloading") { $0.screen = .connection; $0.service = "cloudflare"; $0.token = "x"; $0.busy = "Downloading BlueBubbles"; $0.progress = 0.42 }
+        shot("downloading") { $0.screen = .connection; $0.service = "cloudflare"; $0.token = "x"; $0.busy = "Downloading BlueBubbles, 42%"; $0.progress = 0.42 }
         shot("yours") { $0.screen = .yours; $0.didMessages = true }
         shot("yours-notes") { $0.screen = .yours; $0.didMessages = true; $0.didAccess = true; $0.notes = notes }
         shot("done") { $0.screen = .result; $0.checks = good; $0.security = safe }
@@ -53,6 +59,12 @@ enum Screens {
         run("/usr/bin/sqlite3", [moved.db], input: "CREATE TABLE config(name TEXT PRIMARY KEY, value TEXT); INSERT INTO config VALUES('proxy_service','ngrok');")
         shot("choose-moved", place: moved) { $0.newVersion = "1.2.0" }
         shot("fix-token", place: moved) { $0.screen = .result; $0.guide = .useNgrok; $0.step = 3; $0.token = "example" }
+        shot("checking", place: moved) { $0.busy = "Waiting for BlueBubbles to answer, 12 seconds"; $0.progress = 0.06 }
+        shot("checking-address", place: moved) { $0.guide = .domain; $0.address = "messages.example.com"; $0.busy = "Trying https://messages.example.com, 4 seconds"; $0.progress = 0.55 }
+        shot("closed", place: moved) { $0.screen = .result; $0.resumed = true; $0.checks = [Check(.problem, "BlueBubbles isn't open on this Mac. Click Check again to open it.", guide: .noAnswer), good[3]]; $0.security = safe }
+        shot("tool-domain", place: moved) { $0.guide = .domain; $0.address = "messages.example.com" }
+        shot("tool-domain-empty", place: moved) { $0.guide = .domain }
+        shot("tool-domain-refused", place: moved) { $0.guide = .domain; $0.address = "messages.example.com"; $0.problem = "Another BlueBubbles server answers at https://messages.example.com. Turn it off, or point the address at this Mac. Nothing was changed." }
         shot("tool-password", place: moved) { $0.guide = .password; $0.newPassword = "example-password-1234" }
         run("/usr/bin/sqlite3", [moved.db], input: "INSERT INTO config VALUES('password','made-up-example'),('server_address','https://made-up.example.com');")
         shot("tool-phone", place: moved) { $0.guide = .phone; $0.showsCode = true }

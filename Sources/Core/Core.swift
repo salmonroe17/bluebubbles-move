@@ -365,7 +365,7 @@ struct Check: Equatable, Identifiable {
 }
 
 extension Place {
-    private func http(_ url: String, password: String? = nil, body: Bool = false) -> String {
+    func http(_ url: String, password: String? = nil, body: Bool = false) -> String {
         func esc(_ s: String) -> String { s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") }
         var c = "url = \"\(esc(url))\"\nheader = \"ngrok-skip-browser-warning: 1\"\n"
         if let p = password { c += "get\ndata-urlencode = \"password=\(esc(p))\"\n" }
@@ -373,45 +373,87 @@ extension Place {
         return run("/usr/bin/curl", ["-sk", "-m", "10"] + (body ? [] : ["-o", "/dev/null", "-w", "%{http_code}"]) + ["-K", "-"], input: c).out
     }
 
-    func check(wait: Int = 90) -> [Check] {
+    /// `step` hears what it's doing and how far it is, every second.
+    func check(wait: Int = 90, closedAfter: Double = 8, step: @escaping (String, Double) -> Void = { _, _ in }) -> [Check] {
+        let steps = CheckSteps(step)
+        defer { steps.stop() }
         guard let s = try? Settings(db, readOnly: true) else { return [Check(.problem, "The settings are missing on this Mac.")] }
         let port = s["socket_port"].isEmpty ? "1234" : s["socket_port"]
         let base = (s["use_custom_certificate"] == "1" ? "https" : "http") + "://localhost:\(port)/api/v1"
         var list: [Check] = []
         func add(_ good: Bool, _ text: String, _ guide: GuideID? = nil) { list.append(Check(good ? .good : .problem, text, guide: good ? nil : guide)) }
-        func poll(_ body: () -> Bool) -> Bool {
-            let end = Date().addingTimeInterval(Double(wait))
-            repeat { if body() { return true }; sleep(2) } while Date() < end
+        func poll(_ seconds: Int, _ body: () -> Bool) -> Bool {
+            let end = Date().addingTimeInterval(Double(seconds))
+            repeat { if body() { return true }; sleep(1) } while Date() < end
             return false
         }
-        var code = "000"
-        _ = poll { code = http(base + "/ping", password: s["password"]); return code == "200" || code == "401" }
+        var code = "000", closed = false
+        let began = Date()
+        steps.begin("Waiting for BlueBubbles to answer", 0, 0.4, wait)
+        _ = poll(wait) {
+            code = http(base + "/ping", password: s["password"])
+            if code == "200" || code == "401" { return true }
+            closed = Date().timeIntervalSince(began) > closedAfter && !isRunning
+            return closed
+        }
         switch code {
         case "200": add(true, "The server is running and your password works")
         case "401": add(false, "The server refused your password", .password)
+        case _ where closed: add(false, "BlueBubbles isn't open on this Mac. Click Check again to open it.", .noAnswer)
         default: add(false, "The server isn't answering", .noAnswer)
         }
         if code == "200" {
+            steps.begin("Checking that it can read your messages", 0.4, 0.5, 10)
             let reads = http(base + "/chat/count", password: s["password"]) == "200"
             add(reads, reads ? "It can read your messages" : "It can't read your messages. It needs Full Disk Access.", .access)
             var address = ""
             // No password is sent here. A 401 means BlueBubbles itself replied.
-            let reached = poll { address = s["server_address"]; return !address.isEmpty && http(address + "/api/v1/ping") == "401" }
+            // A fixed address works at once or not at all, so it needs less time than a new ngrok one.
+            let addressWait = s["proxy_service"] == "dynamic-dns" ? min(wait, 30) : wait
+            steps.begin(s["server_address"].isEmpty ? "Waiting for an address" : "Trying \(s["server_address"])", 0.5, 0.8, addressWait)
+            let reached = poll(addressWait) { address = s["server_address"]; return !address.isEmpty && http(address + "/api/v1/ping") == "401" }
             if reached { add(true, "Your devices can reach it at \(address)") }
             else if address.isEmpty { add(false, s["proxy_service"] == "ngrok" && s["ngrok_key"].isEmpty
                 ? "ngrok didn't accept your token, so your devices can't connect" : "It has no address yet, so your devices can't connect", .noAddress) }
             else { add(false, "Couldn't reach \(address) from this Mac", .noAddress) }
         }
         if code == "200" && s["enable_private_api"] == "1" {
-            let connected = poll {
+            steps.begin("Waiting for Private API to connect", 0.8, 0.95, wait)
+            let connected = poll(wait) {
                 let o = try? JSONSerialization.jsonObject(with: Data(http(base + "/server/info", password: s["password"], body: true).utf8)) as? [String: Any]
                 return (o?["data"] as? [String: Any])?["helper_connected"] as? Bool == true
             }
             add(connected, connected ? "Private API is connected to Messages" : "Private API is on, but it isn't connected to Messages. Make sure Messages is signed in, then check again.", .privateAPI)
         }
+        steps.begin("Checking notifications and security", 0.95, 1, 5)
         let fm = FileManager.default
         let firebase = fm.fileExists(atPath: data + "/FCM/client.json") && fm.fileExists(atPath: data + "/FCM/server.json")
         add(firebase, firebase ? "Notifications (Firebase) came across" : "Notifications aren't set up", .firebase)
         return list
+    }
+}
+
+/// Reports the current step once a second, so a slow one never looks stuck.
+private final class CheckSteps {
+    private let report: (String, Double) -> Void
+    private let queue = DispatchQueue(label: "steps")
+    private var timer: DispatchSourceTimer?
+    private var text = "", from = 0.0, to = 0.0, seconds = 1.0, began = Date()
+
+    init(_ report: @escaping (String, Double) -> Void) {
+        self.report = report
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + 1, repeating: 1)
+        t.setEventHandler { [weak self] in self?.tick() }
+        t.resume(); timer = t
+    }
+    func begin(_ text: String, _ from: Double, _ to: Double, _ seconds: Int) {
+        queue.sync { self.text = text; self.from = from; self.to = to; self.seconds = Double(max(1, seconds)); began = Date(); tick() }
+    }
+    func stop() { queue.sync { timer?.cancel(); timer = nil } }
+    private func tick() {
+        guard timer != nil, !text.isEmpty else { return }
+        let gone = Date().timeIntervalSince(began)
+        report(text + (gone >= 3 ? ", \(Int(gone)) seconds" : ""), from + (to - from) * min(1, gone / seconds))
     }
 }

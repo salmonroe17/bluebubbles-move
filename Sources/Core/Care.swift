@@ -6,7 +6,7 @@ enum GuideID: String, CaseIterable {
     case noAnswer, noAddress, useNgrok, firebase
     case encryption, oldMacOS, updateServer, afterwards, recoveryOff, recoveryOn
     // Screens that do the work themselves. They're in Tools.swift.
-    case phone, password, privateAPI
+    case phone, password, privateAPI, domain
 }
 
 enum Version {

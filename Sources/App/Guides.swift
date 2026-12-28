@@ -16,14 +16,14 @@ struct Guide {
     static func of(_ id: GuideID, macOS: Int, appleChip: Bool = false, port: String = "1234") -> Guide? {
         let settings = macOS >= 13 ? "Settings" : "Preferences"
         let ngrok = [
-            Step("Make a free ngrok account", "ngrok gives this Mac an address your phone can reach from anywhere. Sign up, or sign in if you have an account.",
+            Step("Make a free ngrok account", "ngrok gives this Mac an address your phone can reach from anywhere. Sign up, or sign in if you have an account." + (id == .useNgrok ? " Have your own domain? You don't need ngrok. Go back and choose Use your own domain." : ""),
                  .icons([.desktop, .right, .globe, .right, .phone]), ("Open ngrok", .web("https://dashboard.ngrok.com/get-started/your-authtoken"))),
             Step("Click the link in ngrok's email", "It proves the address is yours. The token may not work until you've done this.", .icons([.envelope])),
             Step("Copy your authtoken", "On ngrok's site, open Your Authtoken in the menu on the left and click Copy. Don't use an API key: it looks similar, but it won't work.",
                  .field("Your Authtoken", "••••••••••••••••••••"), ("Open that page", .web("https://dashboard.ngrok.com/get-started/your-authtoken"))),
         ]
         switch id {
-        case .phone, .password, .privateAPI: return nil
+        case .phone, .password, .privateAPI, .domain: return nil
         case .overview:
             return Guide(title: "How the move works", steps: [
                 Step("Open this app on both Macs", "Put them on the same Wi-Fi or network, and use the same version of this app on each.", .icons([.tower, .desktop])),
@@ -83,7 +83,7 @@ struct Guide {
             ])
         case .noAddress:
             return Guide(title: "Your address isn't answering", steps: [
-                Step("Point it at this Mac", "Your router and domain may still lead to the old Mac. Change them to this one.", .icons([.globe, .right, .desktop])),
+                Step("Point it at this Mac", "Your router or domain may still lead to the old Mac. Change it to this one. If you use a Cloudflare tunnel, make sure it's running.", .icons([.globe, .right, .desktop])),
                 Step("Try it on your phone", "Turn Wi-Fi off first. Some routers can't reach their own address from inside your home, so it may already work.", .icons([.phone])),
                 Step("Or let ngrok do it", "It gives this Mac a new address, with nothing to set up in your router.", .icons([.globe]), ("Use ngrok instead", .guide(.useNgrok))),
             ])

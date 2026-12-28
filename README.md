@@ -63,6 +63,7 @@ Already moved? Open the app again and choose **Check BlueBubbles on this Mac**.
 These change BlueBubbles' settings for you, restart it and check that it still works.
 
 - **Connect a phone:** makes the code to scan, with your address and password in it.
+- **Use your own domain:** switches BlueBubbles to it, after checking that it leads to this Mac.
 - **Change the server password:** makes a strong one and saves it.
 - **Private API:** for reactions and typing indicators. It needs Apple's SIP protection off, which
   makes the Mac less safe. The app prepares the Mac, restarts an Intel Mac into Recovery and
@@ -104,7 +105,8 @@ signed with a paid developer certificate:
 
 - Both Macs need to be on the same network. If they can't see each other, use the
   [scripts](scripts) instead, which move the settings in an encrypted file.
-- When a new version of this app is out, its first screen says so and links to the download. It
+- When a new version of this app is out, a download icon with a red dot appears in the corner and
+  links to it. It
   asks GitHub for the version number when it opens, and never installs anything by itself.
 - BlueBubbles has its own updates, separate from this app.
 - Your devices are offline for a minute or two while it switches.

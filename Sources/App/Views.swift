@@ -4,10 +4,12 @@ struct RootView: View {
     @ObservedObject var model: MoveModel
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Group {
+            ScrollView {
+                Group {
                 if let g = model.walkthrough { GuideView(model: model, guide: g) }
                 else if model.guide == .phone { PhoneTool(model: model) }
                 else if model.guide == .password { PasswordTool(model: model) }
+                else if model.guide == .domain { DomainTool(model: model) }
                 else if model.guide == .privateAPI { PrivateAPITool(model: model) }
                 else {
                 switch model.screen {
@@ -21,8 +23,9 @@ struct RootView: View {
                                      text: "BlueBubbles is stopped here and running there again. The copied settings are still on this Mac, so you can try again whenever you like.") { EmptyView() }
                 }
                 }
-            }
-            Spacer(minLength: 16)
+                }.frame(maxWidth: .infinity, alignment: .topLeading).padding(.bottom, 4)
+            }.id("\(model.screen) \(model.guide?.rawValue ?? "") \(model.step)")
+            Color.clear.frame(height: 16)
             if let p = model.problem {
                 HStack(alignment: .top, spacing: 8) {
                     IconView(icon: .attention, size: 18, filled: true).foregroundColor(Theme.caution)
@@ -33,8 +36,12 @@ struct RootView: View {
         }
         .font(.system(size: 13))
         .foregroundColor(Theme.ink)
+        .frame(maxWidth: 760)
         .padding(32)
-        .frame(width: 600, height: 640, alignment: .topLeading)
+        .frame(minWidth: 600, maxWidth: .infinity, minHeight: 480, maxHeight: .infinity)
+        .overlay(alignment: .topTrailing) {
+            if let v = model.newVersion { UpdateButton(version: v) { model.open(.web(Updates.page.absoluteString)) } }
+        }
         .background(Theme.background)
         .preferredColorScheme(.dark)
         .alert("Go back to the old Mac?", isPresented: $model.askGoBack) {
@@ -51,6 +58,21 @@ struct RootView: View {
             Button("Use this Mac") { model.useOldAgain() }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Quit BlueBubbles on the new Mac first. If both run at once, your devices won't know which one to use.") }
+    }
+}
+
+struct UpdateButton: View {
+    let version: String, action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            IconView(icon: .download, size: 20).foregroundColor(Theme.ink).frame(width: 34, height: 34)
+                .background(Theme.panel, in: RoundedRectangle(cornerRadius: 8))
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line) }
+                .overlay(alignment: .topTrailing) { Circle().fill(Theme.alert).frame(width: 11, height: 11).offset(x: 4, y: -4) }
+        }
+        .buttonStyle(.plain).padding(16)
+        .help("Version \(version) of this app is out. Click to download it, and use the same version on both Macs.")
+        .accessibilityLabel("Download version \(version) of this app")
     }
 }
 
@@ -83,7 +105,7 @@ struct Footer: View {
             if let b = model.busy {
                 if let p = model.progress {
                     ProgressView(value: p).frame(width: 160)
-                    Text("\(b), \(Int(p * 100))%").foregroundColor(Theme.muted)
+                    Text(b).monospacedDigit().lineLimit(1).truncationMode(.middle).foregroundColor(Theme.muted)
                 } else {
                     ProgressView().controlSize(.small)
                     Text(b).foregroundColor(Theme.muted)
@@ -116,6 +138,8 @@ struct Footer: View {
             Button { model.guide = nil } label: { ButtonLabel("Back", .left) }.buttonStyle(MainButton(prominent: false)).keyboardShortcut(.cancelAction)
             Spacer()
             switch tool {
+            case .domain:
+                Button { model.saveAddress() } label: { ButtonLabel("Save and check", .right) }.buttonStyle(MainButton()).disabled(!model.addressIsReady)
             case .password:
                 Button { model.savePassword() } label: { ButtonLabel("Save and check", .right) }.buttonStyle(MainButton()).disabled(!model.passwordIsReady)
             case .privateAPI:
@@ -176,14 +200,6 @@ struct ChooseView: View {
                 }
             }.disabled(model.busy != nil)
             HelpButton("How the move works") { model.guide = .overview }
-            if let v = model.newVersion {
-                HStack(spacing: 12) {
-                    IconView(icon: .download, size: 20).foregroundColor(Theme.accent)
-                    Text("Version \(v) of this app is out. Get it on both Macs.")
-                    Spacer()
-                    Button("Download") { model.open(.web(Updates.page.absoluteString)) }.buttonStyle(MainButton(prominent: false))
-                }.panel()
-            }
         }
     }
     private func choice(_ icon: Icon, _ title: String, _ text: String, _ action: @escaping () -> Void) -> some View {
@@ -340,18 +356,16 @@ struct Notes: View {
 struct ResultView: View {
     @ObservedObject var model: MoveModel
     var body: some View {
-        ScrollView {
-            Page(title: title, text: text) {
-                list(model.checks)
-                if !model.security.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Security").font(.system(size: 15, weight: .semibold))
-                        list(model.security)
-                    }
+        Page(title: title, text: text) {
+            list(model.checks)
+            if !model.security.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Security").font(.system(size: 15, weight: .semibold))
+                    list(model.security)
                 }
-                if model.checks.first?.good == true { more }
-                Notes(notes: model.notes)
-            }.padding(.bottom, 4)
+            }
+            if model.checks.first?.good == true { more }
+            Notes(notes: model.notes)
         }.disabled(model.busy != nil)
     }
     private var title: String {
@@ -366,6 +380,7 @@ struct ResultView: View {
             Text("Set up more").font(.system(size: 15, weight: .semibold))
             VStack(alignment: .leading, spacing: 14) {
                 HelpButton("Connect a phone", icon: .qr) { model.guide = .phone }
+                HelpButton("Use your own domain", icon: .globe) { model.guide = .domain }
                 HelpButton("Change the server password", icon: .key) { model.guide = .password }
                 HelpButton("Private API: reactions and typing indicators", icon: .chat) { model.guide = .privateAPI }
             }.panel()

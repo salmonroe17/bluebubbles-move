@@ -12,6 +12,7 @@ enum Theme {
     /// Marks where to click in the drawings.
     static let pointer = color(0xFF8259)
     static let safe = color(0x73D2A6)
+    static let alert = color(0xFF4D4F)
     static let caution = color(0xEFB756)
 
     private static func color(_ hex: Int) -> Color {

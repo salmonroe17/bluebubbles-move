@@ -92,6 +92,10 @@ background {
         expect(run("/usr/bin/plutil", ["-lint", new.agent]).code == 0, "the auto-start file is valid")
 
         expect(new.check(wait: 1).contains { !$0.good && $0.text.contains("isn't answering") }, "a silent server is reported")
+        var heard: [(String, Double)] = []
+        let start = Date(), shut = new.check(wait: 60, closedAfter: 3) { heard.append(($0, $1)) }
+        expect(shut.contains { $0.text.contains("isn't open") } && Date().timeIntervalSince(start) < 20, "a closed server is reported without the full wait")
+        expect(heard.contains { $0.0.hasSuffix("seconds") } && zip(heard, heard.dropFirst()).allSatisfy { $0.1 <= $1.1 }, "each step is shown, and the bar only moves forward")
         // A stand-in server that knows the password, sent as base64 because Process changes how accents are written.
         let py = """
         import http.server,urllib.parse,sys,base64
@@ -109,6 +113,11 @@ background {
         expect(new.check(wait: 3).contains { !$0.good && $0.guide == .noAddress && $0.text.contains("no address") }, "a missing address is reported")
         try new.setNgrokToken("")
         expect(new.check(wait: 1).contains { $0.text.contains("didn't accept your token") }, "a rejected ngrok token is named")
+        fails("an address that leads to another Mac is refused") { try new.setOwnAddress("http://localhost:\(port)") }
+        expect(s["proxy_service"] == "ngrok", "and nothing changes")
+        try new.setOwnAddress("https://made-up.invalid")
+        expect(s["proxy_service"] == "dynamic-dns" && s["server_address"] == "https://made-up.invalid", "your own domain is saved")
+        expect(new.check(wait: 1).contains { !$0.good && $0.text.contains("Couldn't reach https://made-up.invalid") }, "a domain that doesn't answer is reported")
         try new.setNgrokToken("fresh")
         expect(try Settings(new.db)["ngrok_key"] == "fresh" && fm.fileExists(atPath: new.agent), "a new token is saved and the server started again")
         try s.set("server_address", "http://localhost:\(port)")

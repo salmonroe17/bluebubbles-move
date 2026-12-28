@@ -22,7 +22,7 @@ A native Mac app (Swift, SwiftUI) that moves a BlueBubbles server to another Mac
 - Never run both servers at once: stop the old one before starting the new one.
 - Never put a password or token in a command's arguments, a log or a screenshot.
 - The BlueBubbles version and both checksums are pinned in `Core.swift` and `scripts/2…`. Change them together. Service minimums are in `Proxy`.
-- The update notice only links to the release page. Never download or install a new version of this app automatically.
+- The update icon only links to the release page. Never download or install a new version of this app automatically.
 - Every check that can fail needs a guide that says how to fix it.
 - Stop BlueBubbles before changing its settings: it keeps them in memory. Use `changeSettings`.
 - Always say what turning SIP off risks and ask first, and always offer the way back.

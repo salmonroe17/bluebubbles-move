@@ -45,6 +45,18 @@ struct PhoneTool: View {
     }
 }
 
+struct DomainTool: View {
+    @ObservedObject var model: MoveModel
+    var body: some View {
+        Page(title: "Use your own domain", text: "Your address stays the same for good, and you don't need ngrok. The domain has to lead to this Mac already, for example through a Cloudflare tunnel.") {
+            PictureView(picture: .icons([.phone, .right, .globe, .right, .desktop]))
+            TextField("messages.example.com", text: $model.address).entry().disabled(model.busy != nil)
+            Text("The app stops BlueBubbles for a moment to make sure the address leads here. Then it saves the address, starts BlueBubbles and checks that it works.")
+                .foregroundColor(Theme.muted).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct PasswordTool: View {
     @ObservedObject var model: MoveModel
     var body: some View {

@@ -48,6 +48,18 @@ extension Place {
         }
     }
 
+    /// Uses the person's own domain. While BlueBubbles is stopped, the address has to go quiet too.
+    /// If BlueBubbles still replies there, it leads to another Mac.
+    func setOwnAddress(_ address: String) throws {
+        try changeSettings {
+            if http(address + "/api/v1/ping") == "401" {
+                throw Problem("Another BlueBubbles server answers at \(address). Turn it off, or point the address at this Mac. Nothing was changed.")
+            }
+            try $0.set("proxy_service", "dynamic-dns")
+            try $0.set("server_address", address)
+        }
+    }
+
     func setPassword(_ password: String) throws {
         guard Password.isStrong(password) else { throw Problem("Use at least 12 characters, with a letter in there somewhere.") }
         try changeSettings { try $0.set("password", password) }

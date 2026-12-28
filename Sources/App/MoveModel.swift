@@ -14,6 +14,7 @@ final class MoveModel: ObservableObject {
         didSet {
             problem = nil; step = 0; showsCode = false; newPassword = ""
             if [.phone, .privateAPI].contains(guide) { readServer() }
+            if guide == .domain { readServer(); if usesNgrok { address = "" } }
         }
     }
     @Published var step = 0
@@ -57,7 +58,11 @@ final class MoveModel: ObservableObject {
 
     init(place: Place = .current()) { self.place = place }
 
+    private var lastLook = Date.distantPast
+    /// Runs whenever the app comes to the front, but asks GitHub once an hour at most.
     func lookForUpdate() {
+        guard Date().timeIntervalSince(lastLook) > 3600 else { return }
+        lastLook = Date()
         guard let mine = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String else { return }
         Updates.check(current: mine) { v in DispatchQueue.main.async { self.newVersion = v } }
     }
@@ -74,6 +79,7 @@ final class MoveModel: ObservableObject {
             }
         }
     }
+    private func show(_ step: String, _ p: Double) { main { if self.busy != nil { self.busy = step; self.progress = p } } }
     private func main(_ body: @escaping () -> Void) { DispatchQueue.main.async(execute: body) }
     private func stayUp() {
         if awake == nil { awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Moving BlueBubbles") }
@@ -132,11 +138,16 @@ final class MoveModel: ObservableObject {
     private var cleanAddress: String {
         var a = address.trimmingCharacters(in: .whitespaces)
         while a.hasSuffix("/") { a.removeLast() }
+        if !a.isEmpty && !a.contains("://") { a = "https://" + a }
         return a
+    }
+    var addressIsReady: Bool {
+        guard let u = URL(string: cleanAddress), let host = u.host else { return false }
+        return !host.isEmpty && ["http", "https"].contains(u.scheme ?? "")
     }
     var canSetUp: Bool {
         if !mustChange { return true }
-        if useOwn { return (URL(string: cleanAddress)?.host ?? "").isEmpty == false && ["http", "https"].contains(URL(string: cleanAddress)?.scheme ?? "") }
+        if useOwn { return addressIsReady }
         return hasToken || !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -147,7 +158,7 @@ final class MoveModel: ObservableObject {
             : useOwn ? .own(address: cleanAddress) : .ngrok(token: token.trimmingCharacters(in: .whitespacesAndNewlines))
         var notes: [String] = []
         work(installed ? "Setting up" : "Downloading BlueBubbles", {
-            try place.install { p in self.main { if self.busy != nil { self.progress = p } } }
+            try place.install { p in self.show("Downloading BlueBubbles, \(Int(p * 100))%", p) }
             self.main { self.progress = nil; self.busy = "Setting up" }
             try moved.restore(to: place, connection: connection)
             if !place.stayAwake() { notes.append("This Mac may still go to sleep. Turn that off in its Energy settings.") }
@@ -174,7 +185,7 @@ final class MoveModel: ObservableObject {
             self.main { self.busy = "Starting BlueBubbles here" }
             do { try place.startServer() } catch { checks = [Check(.problem, error.localizedDescription, guide: .noAnswer)]; return }
             self.main { self.busy = "Checking that it works" }
-            checks = place.check(wait: wait); security = place.securityChecks()
+            checks = place.check(wait: wait, step: self.show); security = place.securityChecks()
         }, then: {
             if let n = note { self.notes.append(n) }
             if stopped { self.checks = checks; self.security = security; self.screen = .result }
@@ -205,7 +216,7 @@ final class MoveModel: ObservableObject {
     private func check(_ label: String, then next: GuideID? = nil, _ first: @escaping () throws -> Void) {
         let place = self.place, wait = checkWait
         var checks: [Check] = [], security: [Check] = []
-        work(label, { try first(); checks = place.check(wait: wait); security = place.securityChecks() }, then: {
+        work(label, { try first(); checks = place.check(wait: wait, step: self.show); security = place.securityChecks() }, then: {
             self.checks = checks; self.security = security; self.token = ""; self.screen = .result; self.guide = next
         })
     }
@@ -225,6 +236,10 @@ final class MoveModel: ObservableObject {
     var wantsToken: Bool { guide == .useNgrok && step == (walkthrough?.steps.count ?? 0) - 1 }
     var passwordIsReady: Bool { Password.isStrong(newPassword) }
 
+    func saveAddress() {
+        let place = self.place, a = cleanAddress
+        check("Switching to your address") { try place.setOwnAddress(a) }
+    }
     func savePassword() {
         let place = self.place, p = newPassword
         check("Changing the password", then: .phone) { try place.setPassword(p) }
