@@ -33,20 +33,43 @@ settings in place. It also stops the Mac sleeping and restarts it after a power 
   BlueBubbles, and turn on Text Message Forwarding on your iPhone. The app opens the right
   places on the Mac.
 
-![The list of things to do yourself, with the first one ticked](docs/images/yours.png)
+![The list of things to do yourself, each with a Show me how button](docs/images/yours.png)
+
+## <img src="docs/images/icons/walk.svg" width="32" align="absmiddle" alt=""> Walkthroughs with pictures
+
+Click **Show me how** and the app takes you through it one step at a time. A drawing shows what
+to look for, with an orange outline around what to click, and a button opens the right place.
+
+![Step 2 of Turn on Full Disk Access: a drawing of BlueBubbles being dragged into the list](docs/images/walkthrough.png)
 
 ## <img src="docs/images/icons/switch.svg" width="32" align="absmiddle" alt=""> Switch over in one click
 
 It stops BlueBubbles on the old Mac, starts it on the new one, and checks that it really works.
 
-![BlueBubbles has moved, with four checks passed](docs/images/done.png)
+![BlueBubbles is working: four checks passed, with Security and Set up more below them](docs/images/done.png)
 
 - The server is running and your password works.
 - It can read your messages.
 - It has an address that answers.
 - Your notification setup came across.
 
-If something isn't right, it says what to fix.
+If something isn't right, click **Fix this** beside it for the steps. If ngrok didn't accept your
+token, you can paste a new one there and the app puts it in for you.
+
+Already moved? Open the app again and choose **Check BlueBubbles on this Mac**.
+
+## <img src="docs/images/icons/phone.svg" width="32" align="absmiddle" alt=""> The confusing parts, done for you
+
+These change BlueBubbles' settings for you, restart it and check that it still works.
+
+- **Connect a phone:** makes the code to scan, with your address and password in it.
+- **Change the server password:** makes a strong one and saves it.
+- **Private API:** for reactions and typing indicators. It needs Apple's SIP protection off, which
+  makes the Mac less safe. The app prepares the Mac, restarts an Intel Mac into Recovery and
+  finishes the setup afterwards. Apple makes you type one line yourself, and the app shows you
+  where. It can put everything back too.
+
+![Set up Private API, with a button to turn SIP off](docs/images/private-api.png)
 
 ## <img src="docs/images/icons/back.svg" width="32" align="absmiddle" alt=""> Change your mind
 
@@ -56,7 +79,14 @@ on the old Mac, and any BlueBubbles settings already on the new one are kept bes
 ## <img src="docs/images/icons/lock.svg" width="32" align="absmiddle" alt=""> Your settings stay private
 
 They go straight from one Mac to the other, encrypted with the code on the screen. The code is
-new each time you open the app, and nothing is sent to anyone else.
+new each time you open the app, and your settings aren't sent to anyone else.
+
+After the move, it also checks how safe the server is, and shows you what to do about:
+
+- a short server password, because BlueBubbles doesn't limit guesses
+- an address that isn't encrypted
+- a version of BlueBubbles that's out of date
+- a version of macOS that Apple no longer updates regularly
 
 ## Installing
 
@@ -74,11 +104,14 @@ signed with a paid developer certificate:
 
 - Both Macs need to be on the same network. If they can't see each other, use the
   [scripts](scripts) instead, which move the settings in an encrypted file.
+- When a new version of this app is out, its first screen says so and links to the download. It
+  asks GitHub for the version number when it opens, and never installs anything by itself.
+- BlueBubbles has its own updates, separate from this app.
 - Your devices are offline for a minute or two while it switches.
-- Private API comes across switched off, because each Mac has to be prepared for it. See the
-  [BlueBubbles guide](https://docs.bluebubbles.app/private-api/installation).
+- Private API comes across switched off, because each Mac has to be prepared for it.
 - If FileVault is on, BlueBubbles stays off after a restart until someone logs in.
 - It installs BlueBubbles 1.9.12, unless BlueBubbles is already on the new Mac.
+- The pictures in the walkthroughs are drawings, so your screen may look a little different.
 - The screenshots here use made-up details.
 
 ## Build it yourself
@@ -94,7 +127,8 @@ Run `./test.sh`, then `./build.sh`. The app and its zip are in `build`.
 
 ## Uninstall
 
-Move BlueBubbles Move to the Trash on both Macs. It keeps no settings of its own.
+Move BlueBubbles Move to the Trash on both Macs. To clear its one
+setting too, delete `~/Library/Preferences/ca.dezc.bluebubblesmove.plist`.
 
 This is a personal project and isn't made by the BlueBubbles team. Icons are from
 [Phosphor](https://phosphoricons.com) (MIT).

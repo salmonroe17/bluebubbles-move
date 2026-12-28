@@ -16,6 +16,7 @@ struct Place {
     var macOS: Int
     /// When set, commands that change the Mac are written here and not run.
     var pretendLog: String?
+    var sipOverride: Bool? = nil
 
     static func current() -> Place {
         let env = ProcessInfo.processInfo.environment
@@ -23,7 +24,7 @@ struct Place {
                      app: env["BBM_APP"] ?? "/Applications/BlueBubbles.app",
                      macOS: env["BBM_MACOS"].flatMap(Int.init)
                         ?? ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
-                     pretendLog: env["BBM_PRETEND"])
+                     pretendLog: env["BBM_PRETEND"], sipOverride: env["BBM_SIP"].map { $0 == "off" })
     }
 
     var data: String { home + "/Library/Application Support/bluebubbles-server" }
@@ -306,7 +307,12 @@ struct Release {
 extension Place {
     func install(_ release: Release = .forThisMac, progress: @escaping (Double) -> Void) throws {
         let fm = FileManager.default
-        if fm.fileExists(atPath: app) { return }
+        if fm.fileExists(atPath: app) {
+            guard run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]).code == 0 || pretendLog != nil else {
+                throw Problem("The BlueBubbles app already on this Mac looks damaged or changed. Move it to the Trash, then try again to get a fresh copy.")
+            }
+            return
+        }
         try withTemporaryFolder { tmp in
             let dmg = tmp + "/bb.dmg", mount = tmp + "/mount", copy = app + ".installing"
             let finished = DispatchSemaphore(value: 0)
@@ -316,7 +322,7 @@ extension Place {
                     progress(min(1, Double(got) / Double(release.size)))
                 }
             }
-            let r = run("/usr/bin/curl", ["-fsL", "--retry", "3", "-o", dmg, release.url])
+            let r = run("/usr/bin/curl", ["-fsL", "--proto-redir", "=https", "--retry", "3", "-o", dmg, release.url])
             finished.signal()
             guard r.code == 0 else { throw Problem("The BlueBubbles download failed. Check the internet connection and try again.") }
             let sum = run("/usr/bin/shasum", ["-a", "256", dmg]).out.prefix(64)
@@ -350,25 +356,29 @@ extension Place {
 // MARK: - Checking the server
 
 struct Check: Equatable, Identifiable {
+    enum Level { case good, advice, problem }
+    var level: Level, text: String, guide: GuideID?
     var id: String { text }
-    var good: Bool, text: String
+    /// Advice is worth reading but doesn't mean something is broken.
+    var good: Bool { level != .problem }
+    init(_ level: Level, _ text: String, guide: GuideID? = nil) { self.level = level; self.text = text; self.guide = guide }
 }
 
 extension Place {
-    private func http(_ url: String, password: String? = nil) -> String {
+    private func http(_ url: String, password: String? = nil, body: Bool = false) -> String {
         func esc(_ s: String) -> String { s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") }
         var c = "url = \"\(esc(url))\"\nheader = \"ngrok-skip-browser-warning: 1\"\n"
         if let p = password { c += "get\ndata-urlencode = \"password=\(esc(p))\"\n" }
         // Through stdin, so the password isn't in the process list.
-        return run("/usr/bin/curl", ["-sk", "-o", "/dev/null", "-m", "10", "-w", "%{http_code}", "-K", "-"], input: c).out
+        return run("/usr/bin/curl", ["-sk", "-m", "10"] + (body ? [] : ["-o", "/dev/null", "-w", "%{http_code}"]) + ["-K", "-"], input: c).out
     }
 
     func check(wait: Int = 90) -> [Check] {
-        guard let s = try? Settings(db, readOnly: true) else { return [Check(good: false, text: "The settings are missing on this Mac.")] }
+        guard let s = try? Settings(db, readOnly: true) else { return [Check(.problem, "The settings are missing on this Mac.")] }
         let port = s["socket_port"].isEmpty ? "1234" : s["socket_port"]
         let base = (s["use_custom_certificate"] == "1" ? "https" : "http") + "://localhost:\(port)/api/v1"
         var list: [Check] = []
-        func add(_ good: Bool, _ text: String) { list.append(Check(good: good, text: text)) }
+        func add(_ good: Bool, _ text: String, _ guide: GuideID? = nil) { list.append(Check(good ? .good : .problem, text, guide: good ? nil : guide)) }
         func poll(_ body: () -> Bool) -> Bool {
             let end = Date().addingTimeInterval(Double(wait))
             repeat { if body() { return true }; sleep(2) } while Date() < end
@@ -378,22 +388,30 @@ extension Place {
         _ = poll { code = http(base + "/ping", password: s["password"]); return code == "200" || code == "401" }
         switch code {
         case "200": add(true, "The server is running and your password works")
-        case "401": add(false, "The server refused your password. Set it again in BlueBubbles.")
-        default: add(false, "The server isn't answering. Look at the BlueBubbles window for a message.")
+        case "401": add(false, "The server refused your password", .password)
+        default: add(false, "The server isn't answering", .noAnswer)
         }
         if code == "200" {
             let reads = http(base + "/chat/count", password: s["password"]) == "200"
-            add(reads, reads ? "It can read your messages" : "It can't read your messages. Turn on Full Disk Access for BlueBubbles.")
+            add(reads, reads ? "It can read your messages" : "It can't read your messages. It needs Full Disk Access.", .access)
             var address = ""
             // No password is sent here. A 401 means BlueBubbles itself replied.
             let reached = poll { address = s["server_address"]; return !address.isEmpty && http(address + "/api/v1/ping") == "401" }
             if reached { add(true, "Your devices can reach it at \(address)") }
-            else if address.isEmpty { add(false, "It has no address yet. Check the connection settings in BlueBubbles.") }
-            else { add(false, "Couldn't reach \(address) from this Mac. Check the connection settings in BlueBubbles.") }
+            else if address.isEmpty { add(false, s["proxy_service"] == "ngrok" && s["ngrok_key"].isEmpty
+                ? "ngrok didn't accept your token, so your devices can't connect" : "It has no address yet, so your devices can't connect", .noAddress) }
+            else { add(false, "Couldn't reach \(address) from this Mac", .noAddress) }
+        }
+        if code == "200" && s["enable_private_api"] == "1" {
+            let connected = poll {
+                let o = try? JSONSerialization.jsonObject(with: Data(http(base + "/server/info", password: s["password"], body: true).utf8)) as? [String: Any]
+                return (o?["data"] as? [String: Any])?["helper_connected"] as? Bool == true
+            }
+            add(connected, connected ? "Private API is connected to Messages" : "Private API is on, but it isn't connected to Messages. Make sure Messages is signed in, then check again.", .privateAPI)
         }
         let fm = FileManager.default
         let firebase = fm.fileExists(atPath: data + "/FCM/client.json") && fm.fileExists(atPath: data + "/FCM/server.json")
-        add(firebase, firebase ? "Notifications (Firebase) came across" : "Notifications aren't set up. Do the Firebase setup in BlueBubbles.")
+        add(firebase, firebase ? "Notifications (Firebase) came across" : "Notifications aren't set up", .firebase)
         return list
     }
 }

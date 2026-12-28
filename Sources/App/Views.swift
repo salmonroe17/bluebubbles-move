@@ -5,6 +5,11 @@ struct RootView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Group {
+                if let g = model.walkthrough { GuideView(model: model, guide: g) }
+                else if model.guide == .phone { PhoneTool(model: model) }
+                else if model.guide == .password { PasswordTool(model: model) }
+                else if model.guide == .privateAPI { PrivateAPITool(model: model) }
+                else {
                 switch model.screen {
                 case .choose: ChooseView(model: model)
                 case .old: OldView(model: model)
@@ -14,6 +19,7 @@ struct RootView: View {
                 case .result: ResultView(model: model)
                 case .wentBack: Page(title: "You're back on the old Mac",
                                      text: "BlueBubbles is stopped here and running there again. The copied settings are still on this Mac, so you can try again whenever you like.") { EmptyView() }
+                }
                 }
             }
             Spacer(minLength: 16)
@@ -28,13 +34,31 @@ struct RootView: View {
         .font(.system(size: 13))
         .foregroundColor(Theme.ink)
         .padding(32)
-        .frame(width: 600, height: 560, alignment: .topLeading)
+        .frame(width: 600, height: 640, alignment: .topLeading)
         .background(Theme.background)
         .preferredColorScheme(.dark)
         .alert("Go back to the old Mac?", isPresented: $model.askGoBack) {
             Button("Go back") { model.goBack() }
             Button("Cancel", role: .cancel) {}
         } message: { Text("This stops BlueBubbles here and starts it again on the old Mac.") }
+        .alert(model.askRecovery == false ? "Turn SIP back on?" : "Turn off SIP?", isPresented: Binding(get: { model.askRecovery != nil }, set: { if !$0 { model.askRecovery = nil } })) {
+            Button(model.place.isAppleChip ? "Prepare this Mac" : "Restart now") { model.goToRecovery(turningOff: model.askRecovery ?? true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(recoveryWarning)
+        }
+        .alert("Use this Mac again?", isPresented: $model.askUseOld) {
+            Button("Use this Mac") { model.useOldAgain() }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Quit BlueBubbles on the new Mac first. If both run at once, your devices won't know which one to use.") }
+    }
+}
+
+extension RootView {
+    var recoveryWarning: String {
+        let risk = model.askRecovery == false ? "This also restores the check on what code apps can load."
+            : "Without SIP, bad software can change macOS itself. This also relaxes a check on what code apps can load."
+        return model.place.isAppleChip ? risk : risk + " This Mac restarts straight away, so save your work first."
     }
 }
 
@@ -72,8 +96,45 @@ struct Footer: View {
     }
 
     @ViewBuilder private var buttons: some View {
+        if let g = model.walkthrough {
+            let last = model.step >= g.steps.count - 1, step = g.steps[min(model.step, g.steps.count - 1)]
+            Button { if model.step > 0 { model.step -= 1 } else { model.guide = nil } } label: { ButtonLabel("Back", .left) }
+                .buttonStyle(MainButton(prominent: false)).keyboardShortcut(.cancelAction)
+            Spacer()
+            if let b = step.button {
+                Button { model.open(b.target) } label: { ButtonLabel(b.text, .out) }.buttonStyle(MainButton(prominent: last))
+            }
+            if model.wantsToken {
+                Button { model.saveToken() } label: { ButtonLabel("Save and check", .right) }.buttonStyle(MainButton())
+                    .disabled(model.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } else if !last {
+                Button { model.step += 1 } label: { ButtonLabel("Next", .right) }.buttonStyle(MainButton()).keyboardShortcut(.defaultAction)
+            } else if step.button == nil {
+                Button { model.guide = nil } label: { ButtonLabel("Done", .tick) }.buttonStyle(MainButton()).keyboardShortcut(.defaultAction)
+            }
+        } else if let tool = model.guide {
+            Button { model.guide = nil } label: { ButtonLabel("Back", .left) }.buttonStyle(MainButton(prominent: false)).keyboardShortcut(.cancelAction)
+            Spacer()
+            switch tool {
+            case .password:
+                Button { model.savePassword() } label: { ButtonLabel("Save and check", .right) }.buttonStyle(MainButton()).disabled(!model.passwordIsReady)
+            case .privateAPI:
+                if model.apiOn {
+                    Button { model.turnPrivateAPI(false, then: model.sipOff ? .recoveryOn : nil) } label: { ButtonLabel(model.sipOff ? "Turn off, then SIP back on" : "Turn Private API off", .undo) }.buttonStyle(MainButton(prominent: false))
+                } else if model.sipOff {
+                    Button { model.guide = .recoveryOn } label: { ButtonLabel("Turn SIP back on", .shield) }.buttonStyle(MainButton(prominent: false))
+                    Button { model.turnPrivateAPI(true) } label: { ButtonLabel("Turn on Private API", .right) }.buttonStyle(MainButton())
+                }
+                if !model.sipOff { Button { model.guide = .recoveryOff } label: { ButtonLabel("Turn SIP off", .right) }.buttonStyle(MainButton()) }
+            default: EmptyView()
+            }
+        } else {
         switch model.screen {
-        case .choose, .old, .wentBack: EmptyView()
+        case .choose, .wentBack: EmptyView()
+        case .old:
+            if model.oldState == .off {
+                Button { model.askUseOld = true } label: { ButtonLabel("Use this Mac again", .undo) }.buttonStyle(MainButton(prominent: false))
+            }
         case .code:
             back(.choose); Spacer()
             Button { model.connect() } label: { ButtonLabel("Connect", .right) }
@@ -87,11 +148,14 @@ struct Footer: View {
             Button { model.switchOver() } label: { ButtonLabel("Switch to this Mac", .right) }
                 .buttonStyle(MainButton()).disabled(!(model.didMessages && model.didAccess))
         case .result:
-            Button { model.askGoBack = true } label: { ButtonLabel("Go back to the old Mac", .undo) }.buttonStyle(MainButton(prominent: false))
+            if model.resumed { back(.choose) }
+            else { Button { model.askGoBack = true } label: { ButtonLabel("Go back to the old Mac", .undo) }.buttonStyle(MainButton(prominent: false)) }
             Spacer()
-            if !model.allGood {
-                Button { model.checkAgain() } label: { ButtonLabel("Check again", .again) }.buttonStyle(MainButton())
+            Button { model.checkAgain() } label: { ButtonLabel("Check again", .again) }.buttonStyle(MainButton(prominent: !model.allGood))
+            if model.allGood {
+                Button { model.guide = .afterwards } label: { ButtonLabel("What to do next", .right) }.buttonStyle(MainButton())
             }
+        }
         }
     }
 
@@ -107,6 +171,18 @@ struct ChooseView: View {
             VStack(spacing: 12) {
                 choice(.tower, "The old Mac", "BlueBubbles runs here now. It keeps running until the new Mac is ready.") { model.beOld() }
                 choice(.desktop, "The new Mac", "BlueBubbles is moving here.") { model.beNew() }
+                if model.place.isServing {
+                    choice(.good, "Check BlueBubbles on this Mac", "Already moved? See that it works, and fix what doesn't.") { model.resume() }
+                }
+            }.disabled(model.busy != nil)
+            HelpButton("How the move works") { model.guide = .overview }
+            if let v = model.newVersion {
+                HStack(spacing: 12) {
+                    IconView(icon: .download, size: 20).foregroundColor(Theme.accent)
+                    Text("Version \(v) of this app is out. Get it on both Macs.")
+                    Spacer()
+                    Button("Download") { model.open(.web(Updates.page.absoluteString)) }.buttonStyle(MainButton(prominent: false))
+                }.panel()
             }
         }
     }
@@ -116,7 +192,7 @@ struct ChooseView: View {
                 IconView(icon: icon, size: 32).foregroundColor(Theme.accent)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.system(size: 15, weight: .semibold))
-                    Text(text).foregroundColor(Theme.muted)
+                    Text(text).foregroundColor(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
                 IconView(icon: .right).foregroundColor(Theme.muted)
@@ -175,15 +251,16 @@ struct ConnectionView: View {
                     option(model.useOwn, "Your own address", "If you already have a domain or port forwarding for this Mac.") { model.useOwn = true }
                 }
                 if model.useOwn {
-                    TextField("https://messages.example.com", text: $model.address).entry()
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField("https://messages.example.com", text: $model.address).entry()
+                        HelpButton("What this needs") { model.guide = .ownAddress }
+                    }
                 } else if model.hasToken {
                     Text("Your ngrok token came across from the old Mac.").foregroundColor(Theme.muted)
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         SecureField("Paste your ngrok authtoken", text: $model.token).entry()
-                        Link(destination: URL(string: "https://dashboard.ngrok.com/get-started/your-authtoken")!) {
-                            Text("Get your token from ngrok").foregroundColor(Theme.accent)
-                        }
+                        HelpButton("How to get your token") { model.guide = .ngrok }
                     }
                 }
             }
@@ -215,12 +292,14 @@ struct YoursView: View {
     var body: some View {
         Page(title: "Three things only you can do", text: "Tick the first two when they're done. Switching takes a minute or two, and your devices are offline while it happens. Don't open BlueBubbles yourself yet.") {
             VStack(spacing: 10) {
-                row($model.didMessages, .chat, "Sign in to Messages", "Use the same Apple Account, turn on Messages in iCloud and send a test message.", "Open") { model.openMessages() }
-                row($model.didAccess, .shield, "Turn on Full Disk Access", "Drag BlueBubbles from the Finder window into the list.", "Open") { model.openAccess() }
+                row($model.didMessages, .chat, "Sign in to Messages", "Use the same Apple Account as on the old Mac.", .messages)
+                row($model.didAccess, .shield, "Turn on Full Disk Access", "This lets BlueBubbles read your messages.", .access)
                 HStack(spacing: 12) {
                     Color.clear.frame(width: 24, height: 24)
                     IconView(icon: .phone, size: 24).foregroundColor(Theme.accent)
-                    words("Turn on Text Message Forwarding", "On your iPhone, for green bubbles. Skip it if you only use iMessage.")
+                    words("Turn on Text Message Forwarding", "For green bubbles, if you have an iPhone. Otherwise, skip it.")
+                    Spacer(minLength: 8)
+                    show(.forwarding)
                 }.panel()
             }
             Notes(notes: model.notes)
@@ -232,7 +311,7 @@ struct YoursView: View {
             Text(text).foregroundColor(Theme.muted).fixedSize(horizontal: false, vertical: true)
         }
     }
-    private func row(_ on: Binding<Bool>, _ icon: Icon, _ title: String, _ text: String, _ button: String, _ action: @escaping () -> Void) -> some View {
+    private func row(_ on: Binding<Bool>, _ icon: Icon, _ title: String, _ text: String, _ guide: GuideID) -> some View {
         HStack(spacing: 12) {
             Button { on.wrappedValue.toggle() } label: {
                 IconView(icon: on.wrappedValue ? .boxOn : .boxOff, size: 24, filled: on.wrappedValue)
@@ -241,8 +320,11 @@ struct YoursView: View {
             IconView(icon: icon, size: 24).foregroundColor(Theme.accent)
             words(title, text)
             Spacer(minLength: 8)
-            Button(button, action: action).buttonStyle(MainButton(prominent: false))
+            show(guide)
         }.panel()
+    }
+    private func show(_ guide: GuideID) -> some View {
+        Button("Show me how") { model.guide = guide }.buttonStyle(MainButton(prominent: false)).fixedSize()
     }
 }
 
@@ -258,20 +340,62 @@ struct Notes: View {
 struct ResultView: View {
     @ObservedObject var model: MoveModel
     var body: some View {
-        Page(title: model.allGood ? "BlueBubbles has moved" : "Almost there",
-             text: model.allGood
-                ? "Last test: turn Wi-Fi off on your phone, then send and receive a text and a photo. Restart this Mac and try once more. Keep the old Mac as it is for a few days."
-                : "BlueBubbles is off on the old Mac. Fix what's marked below and check again, or go back.") {
-            VStack(alignment: .leading, spacing: 14) {
-                ForEach(model.checks) { c in
-                    HStack(alignment: .top, spacing: 10) {
-                        IconView(icon: c.good ? .good : .attention, size: 18, filled: true).foregroundColor(c.good ? Theme.safe : Theme.caution)
-                            .accessibilityHidden(false).accessibilityLabel(c.good ? "Works" : "Needs attention")
-                        Text(c.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        ScrollView {
+            Page(title: title, text: text) {
+                list(model.checks)
+                if !model.security.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Security").font(.system(size: 15, weight: .semibold))
+                        list(model.security)
                     }
                 }
+                if model.checks.first?.good == true { more }
+                Notes(notes: model.notes)
+            }.padding(.bottom, 4)
+        }.disabled(model.busy != nil)
+    }
+    private var title: String {
+        model.allGood ? (model.resumed ? "BlueBubbles is working" : "BlueBubbles has moved") : (model.resumed ? "Something needs fixing" : "Almost there")
+    }
+    private var text: String {
+        if model.allGood { return "Your devices can use this Mac now. There are a few last things to do, so open What to do next." }
+        return "Click Fix this beside anything marked, and follow the steps." + (model.resumed ? "" : " BlueBubbles is off on the old Mac, and you can go back to it.")
+    }
+    private var more: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Set up more").font(.system(size: 15, weight: .semibold))
+            VStack(alignment: .leading, spacing: 14) {
+                HelpButton("Connect a phone", icon: .qr) { model.guide = .phone }
+                HelpButton("Change the server password", icon: .key) { model.guide = .password }
+                HelpButton("Private API: reactions and typing indicators", icon: .chat) { model.guide = .privateAPI }
             }.panel()
-            Notes(notes: model.notes)
+        }
+    }
+    private func list(_ checks: [Check]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(checks) { c in CheckRow(check: c) { model.help($0) } }
+        }.panel()
+    }
+}
+
+struct CheckRow: View {
+    let check: Check, help: (GuideID) -> Void
+    private var icon: Icon {
+        switch check.level { case .good: return .good; case .advice: return .shieldWarning; case .problem: return .attention }
+    }
+    private var meaning: String {
+        switch check.level { case .good: return "Works"; case .advice: return "Worth improving"; case .problem: return "Needs attention" }
+    }
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            IconView(icon: icon, size: 18, filled: true).foregroundColor(check.level == .good ? Theme.safe : Theme.caution)
+                .accessibilityHidden(false).accessibilityLabel(meaning)
+            Text(check.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if let g = check.guide {
+                if check.level == .advice { HelpButton("What to do") { help(g) }.fixedSize() }
+                else { HelpButton("Fix this", icon: .wrench) { help(g) }.fixedSize() }
+            }
         }
     }
 }

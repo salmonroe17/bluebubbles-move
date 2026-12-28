@@ -8,22 +8,24 @@ enum Screens {
         let out = CommandLine.arguments[1]
         _ = NSApplication.shared
         for f in ["Phosphor", "Phosphor-Fill"] { CTFontManagerRegisterFontsForURL(URL(fileURLWithPath: "Resources/\(f).ttf") as CFURL, .process, nil) }
-        func shot(_ name: String, macOS: Int = 13, _ set: (MoveModel) -> Void) {
-            let m = MoveModel(place: Place(home: "/nowhere", app: "/nowhere/BlueBubbles.app", macOS: macOS, pretendLog: "/dev/null"))
+        func shot(_ name: String, place: Place? = nil, _ set: (MoveModel) -> Void) {
+            let m = MoveModel(place: place ?? Place(home: "/nowhere", app: "/nowhere/BlueBubbles.app", macOS: 13, pretendLog: "/dev/null", sipOverride: false))
             set(m)
             let v = NSHostingView(rootView: RootView(model: m))
-            v.frame = NSRect(x: 0, y: 0, width: 600, height: 560)
+            v.frame = NSRect(x: 0, y: 0, width: 600, height: 640)
             let w = NSWindow(contentRect: v.frame, styleMask: [.titled], backing: .buffered, defer: false)
             w.appearance = NSAppearance(named: .darkAqua); w.contentView = v
-            RunLoop.main.run(until: Date().addingTimeInterval(0.3)); v.layoutSubtreeIfNeeded()
-            let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1200, pixelsHigh: 1120, bitsPerSample: 8, samplesPerPixel: 4,
+            RunLoop.main.run(until: Date().addingTimeInterval(0.08)); v.layoutSubtreeIfNeeded()
+            let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1200, pixelsHigh: 1280, bitsPerSample: 8, samplesPerPixel: 4,
                                      hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
             r.size = v.bounds.size
             v.cacheDisplay(in: v.bounds, to: r)
             try! r.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "\(out)/\(name).png"))
         }
-        let good = [Check(good: true, text: "The server is running and your password works"), Check(good: true, text: "It can read your messages"),
-                    Check(good: true, text: "Your devices can reach it at https://messages.example.com"), Check(good: true, text: "Notifications (Firebase) came across")]
+        let good = [Check(.good, "The server is running and your password works"), Check(.good, "It can read your messages"),
+                    Check(.good, "Your devices can reach it at https://messages.example.com"), Check(.good, "Notifications (Firebase) came across")]
+        let safe = [Check(.good, "Your server password is long"), Check(.good, "The connection to your devices is encrypted"),
+                    Check(.advice, "macOS 13 no longer gets regular security updates from Apple", guide: .oldMacOS)]
         let notes = ["This Mac may still go to sleep. Turn that off in its Energy settings.",
                      "FileVault is on, so after a restart BlueBubbles stays off until someone logs in.",
                      "Private API was on. It's off here until you set it up on this Mac."]
@@ -39,9 +41,30 @@ enum Screens {
         shot("downloading") { $0.screen = .connection; $0.service = "cloudflare"; $0.token = "x"; $0.busy = "Downloading BlueBubbles"; $0.progress = 0.42 }
         shot("yours") { $0.screen = .yours; $0.didMessages = true }
         shot("yours-notes") { $0.screen = .yours; $0.didMessages = true; $0.didAccess = true; $0.notes = notes }
-        shot("done") { $0.screen = .result; $0.checks = good }
-        shot("attention") { m in m.screen = .result; m.notes = notes
-            m.checks = [good[0], Check(good: false, text: "It can't read your messages. Turn on Full Disk Access for BlueBubbles."), good[2], good[3]] }
+        shot("done") { $0.screen = .result; $0.checks = good; $0.security = safe }
+        shot("attention") { m in m.screen = .result; m.notes = [notes[2]]
+            m.checks = [good[0], good[1], Check(.problem, "ngrok didn't accept your token, so your devices can't connect", guide: .noAddress), good[3]]
+            m.security = [Check(.advice, "Your server password is short. BlueBubbles doesn't limit guesses, so make it longer.", guide: .password), safe[2]] }
+        // A Mac that has already moved, using ngrok.
+        let home = NSTemporaryDirectory() + "bbmove-screens"
+        let moved = Place(home: home, app: home + "/BlueBubbles.app", macOS: 13, pretendLog: "/dev/null", sipOverride: false)
+        for d in [moved.data, moved.app, home + "/Library/LaunchAgents"] { try! FileManager.default.createDirectory(atPath: d, withIntermediateDirectories: true) }
+        FileManager.default.createFile(atPath: moved.agent, contents: Data())
+        run("/usr/bin/sqlite3", [moved.db], input: "CREATE TABLE config(name TEXT PRIMARY KEY, value TEXT); INSERT INTO config VALUES('proxy_service','ngrok');")
+        shot("choose-moved", place: moved) { $0.newVersion = "1.2.0" }
+        shot("fix-token", place: moved) { $0.screen = .result; $0.guide = .useNgrok; $0.step = 3; $0.token = "example" }
+        shot("tool-password", place: moved) { $0.guide = .password; $0.newPassword = "example-password-1234" }
+        run("/usr/bin/sqlite3", [moved.db], input: "INSERT INTO config VALUES('password','made-up-example'),('server_address','https://made-up.example.com');")
+        shot("tool-phone", place: moved) { $0.guide = .phone; $0.showsCode = true }
+        shot("tool-phone-hidden", place: moved) { $0.guide = .phone }
+        for (n, sip, on) in [("start", false, false), ("ready", true, false), ("on", true, true)] {
+            shot("tool-api-" + n, place: moved) { $0.guide = .privateAPI; $0.sipOff = sip; $0.apiOn = on }
+        }
+        shot("resumed", place: moved) { $0.resumed = true; $0.screen = .result; $0.checks = good; $0.security = safe }
+        try? FileManager.default.removeItem(atPath: home)
+        for g in GuideID.allCases {
+            for i in 0..<(Guide.of(g, macOS: 13)?.steps.count ?? 0) { shot("guide-\(g.rawValue)-\(i + 1)") { $0.guide = g; $0.step = i } }
+        }
         shot("went-back") { $0.screen = .wentBack }
     }
 }

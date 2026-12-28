@@ -9,6 +9,8 @@ enum Theme {
     static let muted = color(0x9DAEB9)
     static let accent = color(0x5DB2F2)
     static let onAccent = color(0x05192A)
+    /// Marks where to click in the drawings.
+    static let pointer = color(0xFF8259)
     static let safe = color(0x73D2A6)
     static let caution = color(0xEFB756)
 
@@ -35,6 +37,28 @@ enum Icon: String {
     case radioOff = "\u{e18a}"
     case boxOn = "\u{e186}"
     case boxOff = "\u{e45e}"
+    case help = "\u{e3e8}"
+    case out = "\u{e5de}"
+    case key = "\u{e2d6}"
+    case wrench = "\u{e5d4}"
+    case download = "\u{e20c}"
+    case shieldWarning = "\u{e412}"
+    case qr = "\u{e3e6}"
+    case eye = "\u{e220}"
+    case lock = "\u{e308}"
+    case bell = "\u{e0ce}"
+    case apple = "\u{e516}"
+    case switchOn = "\u{e676}"
+    case switchOff = "\u{e674}"
+    case folder = "\u{e24a}"
+    case globe = "\u{e288}"
+    case terminal = "\u{eae8}"
+    case envelope = "\u{e214}"
+    case power = "\u{e3da}"
+    case wifiOff = "\u{e4f2}"
+    case send = "\u{e398}"
+    case trash = "\u{e4a6}"
+    case copy = "\u{e1ca}"
     case phone = "\u{e1e0}"
 }
 
@@ -69,6 +93,18 @@ struct MainButton: ButtonStyle {
             .overlay { if !prominent { RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line) } }
             .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
             .contentShape(Rectangle())
+    }
+}
+
+/// A quiet text button that opens a guide.
+struct HelpButton: View {
+    let text: String, icon: Icon, action: () -> Void
+    init(_ text: String, icon: Icon = .help, action: @escaping () -> Void) { self.text = text; self.icon = icon; self.action = action }
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) { IconView(icon: icon, size: 15); Text(text).fontWeight(.medium) }
+                .foregroundColor(Theme.accent).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 }
 

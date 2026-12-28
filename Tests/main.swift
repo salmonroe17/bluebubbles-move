@@ -18,7 +18,7 @@ func makeMac(_ name: String, macOS: Int) -> Place {
     try! fm.createDirectory(atPath: app + "/Contents/MacOS", withIntermediateDirectories: true)
     fm.createFile(atPath: app + "/Contents/MacOS/BlueBubbles", contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
     try! PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "BlueBubbles"], format: .xml, options: 0).write(to: URL(fileURLWithPath: app + "/Contents/Info.plist"))
-    return Place(home: home, app: app, macOS: macOS, pretendLog: root + "/\(name).log")
+    return Place(home: home, app: app, macOS: macOS, pretendLog: root + "/\(name).log", sipOverride: false)
 }
 func fill(_ p: Place, proxy: String) {
     for d in ["/FCM", "/Certs"] { try! fm.createDirectory(atPath: p.data + d, withIntermediateDirectories: true) }
@@ -48,6 +48,11 @@ fill(old, proxy: "cloudflare")
 // Codes
 expect(Code.pretty("abcd efgh-jkmn99") == "ABCD-EFGH-JKMN", "a typed code is tidied")
 expect(Code.make().count == 12 && Code.make() != Code.make(), "codes are long and differ")
+
+// Updates
+expect(Version.isNewer("1.10.0", than: "1.9.12") && Version.isNewer("v2.0", than: "1.9") && !Version.isNewer("1.1.0", than: "1.1") && !Version.isNewer("1.0.9", than: "1.1.0"), "versions compare by number")
+expect(Updates.version(in: Data(#"{"tag_name":"v1.2.0"}"#.utf8)) == "1.2.0", "the latest version is read")
+expect(Updates.version(in: Data(#"{"tag_name":"v1<b>"}"#.utf8)) == nil && Updates.version(in: Data("x".utf8)) == nil, "an odd answer is ignored")
 
 // Only the expected files are ever written
 for bad in ["../x", "FCM/../x", "FCM/..", "/etc/x", "FCM/a/b", "other", "FCM/", "FCM/.x"] { expect(!MovedFiles.isAllowed(bad), "refuses the file name \(bad)") }
@@ -95,14 +100,50 @@ background {
           def do_GET(s):
             p=urllib.parse.parse_qs(urllib.parse.urlparse(s.path).query).get('password',[''])[0]
             s.send_response(200 if p==want else 401); s.end_headers()
+            if 'info' in s.path and p==want: s.wfile.write(b'{"data":{"helper_connected":true}}')
           def log_message(s,*a): pass
         http.server.HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()
         """
         let web = Process(); web.executableURL = URL(fileURLWithPath: "/usr/bin/python3"); web.arguments = ["-I", "-c", py, String(port), Data(password.utf8).base64EncodedString()]
         try web.run(); defer { web.terminate() }
-        expect(new.check(wait: 3).contains { !$0.good && $0.text.contains("no address") }, "a missing address is reported")
+        expect(new.check(wait: 3).contains { !$0.good && $0.guide == .noAddress && $0.text.contains("no address") }, "a missing address is reported")
+        try new.setNgrokToken("")
+        expect(new.check(wait: 1).contains { $0.text.contains("didn't accept your token") }, "a rejected ngrok token is named")
+        try new.setNgrokToken("fresh")
+        expect(try Settings(new.db)["ngrok_key"] == "fresh" && fm.fileExists(atPath: new.agent), "a new token is saved and the server started again")
         try s.set("server_address", "http://localhost:\(port)")
         expect(new.check(wait: 15).allSatisfy { $0.good }, "a working server passes every check")
+
+        // Security advice
+        func advice(_ g: GuideID) -> Bool { new.securityChecks().contains { $0.guide == g && $0.good && $0.level == .advice } }
+        expect(advice(.password) && advice(.encryption) && advice(.oldMacOS), "a short password, plain http and an old macOS are pointed out")
+        let mine = try Settings(new.db)["password"]
+        try s.set("password", "a-much-longer-password"); try s.set("server_address", "https://x.example.com")
+        var modern = new; modern.macOS = 26
+        expect(modern.securityChecks().allSatisfy { $0.level == .good }, "a safe setup gets no advice")
+        try s.set("password", mine)
+
+        // Private API
+        fails("Private API waits until SIP is off") { try new.setPrivateAPI(true) }
+        expect(!new.privateAPIIsOn, "and stays off")
+        try new.goToRecovery(turningOff: true)
+        expect(log(new).contains("DisableLibraryValidation -bool true"), "the Mac is prepared for Recovery")
+        expect(log(new).contains("/sbin/reboot recovery") == !new.isAppleChip, "only Intel Macs are restarted by the app")
+        var open = new; open.sipOverride = true
+        try open.setPrivateAPI(true)
+        expect(open.privateAPIIsOn && open.check(wait: 5).contains { $0.level == .good && $0.text.contains("Private API is connected") }, "Private API turns on and is checked")
+        expect(open.securityChecks().contains { $0.guide == .privateAPI && $0.level == .advice }, "SIP being off is pointed out")
+        try open.setPrivateAPI(false)
+        expect(!new.privateAPIIsOn, "and it can be turned off again")
+
+        // Password and phone
+        fails("a weak password is refused") { try new.setPassword("123456789012") }
+        let fresh = Password.make()
+        try new.setPassword(fresh)
+        expect(fresh.count == 20 && Password.isStrong(fresh) && s["password"] == fresh, "a new password is saved")
+        expect(phoneLink(password: "a\"b", address: "https://x.example.com") == #"["a\"b","https://x.example.com"]"#, "the phone code matches BlueBubbles' own")
+        try s.set("password", mine)
+        expect(new.isServing && old.wasSwitchedOff && !old.isServing, "each Mac knows which one is working")
 
         _ = try new.stopServer(); _ = try caller.ask(.switchOn)
         expect(fm.fileExists(atPath: old.agent) && !fm.fileExists(atPath: new.agent) && log(old).contains("bootstrap"), "going back restarts the old Mac")

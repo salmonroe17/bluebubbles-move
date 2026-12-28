@@ -10,7 +10,25 @@ final class MoveModel: ObservableObject {
     @Published var progress: Double?
     @Published var problem: String?
 
+    @Published var guide: GuideID? {
+        didSet {
+            problem = nil; step = 0; showsCode = false; newPassword = ""
+            if [.phone, .privateAPI].contains(guide) { readServer() }
+        }
+    }
+    @Published var step = 0
+
+    // Tools
+    @Published var showsCode = false
+    @Published var phoneCode = ""
+    @Published var newPassword = ""
+    @Published var sipOff = false
+    @Published var apiOn = false
+    @Published var askRecovery: Bool?
+    @Published var newVersion: String?
+
     // Old Mac
+    @Published var askUseOld = false
     @Published var oldState = OldState.waiting
     @Published var hostCode = ""
     private var host: Host?
@@ -27,7 +45,10 @@ final class MoveModel: ObservableObject {
     @Published var hadPrivateAPI = false
     @Published var notes: [String] = []
     @Published var checks: [Check] = []
+    @Published var security: [Check] = []
     @Published var askGoBack = false
+    /// Opened again after the move, so there's no link to the old Mac.
+    @Published var resumed = false
     private var moved: MovedFiles?
 
     let place: Place
@@ -35,6 +56,11 @@ final class MoveModel: ObservableObject {
     private var awake: NSObjectProtocol?
 
     init(place: Place = .current()) { self.place = place }
+
+    func lookForUpdate() {
+        guard let mine = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String else { return }
+        Updates.check(current: mine) { v in DispatchQueue.main.async { self.newVersion = v } }
+    }
 
     private func work(_ label: String, _ body: @escaping () throws -> Void, then: @escaping () -> Void) {
         guard busy == nil else { return }
@@ -72,7 +98,12 @@ final class MoveModel: ObservableObject {
         }
         h.failed = { [weak self] e in self?.main { self?.problem = "Couldn't open the connection for the other Mac. (\(e))" } }
         h.start()
-        host = h; hostCode = h.code; screen = .old
+        host = h; hostCode = h.code; oldState = place.wasSwitchedOff ? .off : .waiting; screen = .old
+    }
+
+    func useOldAgain() {
+        let place = self.place
+        work("Starting BlueBubbles", { try place.resumeServer() }, then: { self.oldState = .on })
     }
 
     // MARK: New Mac
@@ -122,6 +153,7 @@ final class MoveModel: ObservableObject {
             if !place.stayAwake() { notes.append("This Mac may still go to sleep. Turn that off in its Energy settings.") }
             if place.fileVaultIsOn { notes.append("FileVault is on, so after a restart BlueBubbles stays off until someone logs in.") }
         }, then: {
+            self.didMessages = false; self.didAccess = false
             if self.hadPrivateAPI { notes.append("Private API was on. It's off here until you set it up on this Mac.") }
             self.notes = notes; self.screen = .yours
         })
@@ -135,28 +167,97 @@ final class MoveModel: ObservableObject {
 
     func switchOver() {
         let place = self.place, caller = self.caller, wait = checkWait
-        var checks: [Check] = [], note: String?, stopped = false
+        var checks: [Check] = [], security: [Check] = [], note: String?, stopped = false
         work("Stopping BlueBubbles on the old Mac", {
             note = try caller.ask(.switchOff).note
             stopped = true
             self.main { self.busy = "Starting BlueBubbles here" }
-            do { try place.startServer() } catch { checks = [Check(good: false, text: error.localizedDescription)]; return }
+            do { try place.startServer() } catch { checks = [Check(.problem, error.localizedDescription, guide: .noAnswer)]; return }
             self.main { self.busy = "Checking that it works" }
-            checks = place.check(wait: wait)
+            checks = place.check(wait: wait); security = place.securityChecks()
         }, then: {
             if let n = note { self.notes.append(n) }
-            if stopped { self.checks = checks; self.screen = .result }
+            if stopped { self.checks = checks; self.security = security; self.screen = .result }
         })
     }
 
     var allGood: Bool { !checks.isEmpty && checks.allSatisfy { $0.good } }
 
     func checkAgain() {
-        let place = self.place, wait = checkWait
         // macOS only applies Full Disk Access when an app starts.
-        let restart = self.checks.contains { !$0.good && $0.text.contains("Full Disk Access") }
-        var checks: [Check] = []
-        work("Checking that it works", { if restart { _ = try place.stopServer() }; try place.startServer(); checks = place.check(wait: wait) }, then: { self.checks = checks })
+        let place = self.place, restart = checks.contains { !$0.good && $0.guide == .access }
+        check("Checking that it works") { if restart { _ = try place.stopServer() }; try place.startServer() }
+    }
+
+    func saveToken() {
+        let place = self.place, token = self.token.trimmingCharacters(in: .whitespacesAndNewlines)
+        service = "ngrok"
+        check("Trying the new token") { try place.setNgrokToken(token) }
+    }
+
+    /// Opens the checks again on a Mac that has already moved.
+    func resume() {
+        stayUp(); resumed = true; notes = []
+        service = (try? Settings(place.db, readOnly: true))?["proxy_service"] ?? ""
+        check("Checking BlueBubbles") {}
+    }
+
+    private func check(_ label: String, then next: GuideID? = nil, _ first: @escaping () throws -> Void) {
+        let place = self.place, wait = checkWait
+        var checks: [Check] = [], security: [Check] = []
+        work(label, { try first(); checks = place.check(wait: wait); security = place.securityChecks() }, then: {
+            self.checks = checks; self.security = security; self.token = ""; self.screen = .result; self.guide = next
+        })
+    }
+
+    // MARK: Tools
+
+    private func readServer() {
+        let s = try? Settings(place.db, readOnly: true)
+        address = s?["server_address"] ?? ""
+        phoneCode = phoneLink(password: s?["password"] ?? "", address: address)
+        sipOff = place.sipIsOff; apiOn = place.privateAPIIsOn
+    }
+
+    /// Opens a walkthrough, or the one that fits how this Mac connects.
+    func help(_ id: GuideID) { guide = id == .noAddress && usesNgrok ? .useNgrok : id }
+    var walkthrough: Guide? { guide.flatMap { Guide.of($0, macOS: place.macOS, appleChip: place.isAppleChip) } }
+    var wantsToken: Bool { guide == .useNgrok && step == (walkthrough?.steps.count ?? 0) - 1 }
+    var passwordIsReady: Bool { Password.isStrong(newPassword) }
+
+    func savePassword() {
+        let place = self.place, p = newPassword
+        check("Changing the password", then: .phone) { try place.setPassword(p) }
+    }
+    func turnPrivateAPI(_ on: Bool, then next: GuideID? = nil) {
+        let place = self.place
+        check(on ? "Turning on Private API" : "Turning off Private API", then: next) { try place.setPrivateAPI(on) }
+    }
+
+    private static let waiting = "waitingForRecovery"
+    func goToRecovery(turningOff: Bool) {
+        let place = self.place
+        UserDefaults.standard.set(true, forKey: Self.waiting)
+        work("Preparing this Mac", { try place.goToRecovery(turningOff: turningOff) }, then: {})
+    }
+    /// Picks up where it left off after Recovery.
+    func continueAfterRestart() {
+        guard UserDefaults.standard.bool(forKey: Self.waiting), place.isServing else { return }
+        UserDefaults.standard.removeObject(forKey: Self.waiting)
+        resumed = true; guide = .privateAPI
+    }
+
+    var usesNgrok: Bool { ((try? Settings(place.db, readOnly: true))?["proxy_service"] ?? "") == "ngrok" }
+
+    func open(_ target: Guide.Target) {
+        switch target {
+        case .messages: openMessages()
+        case .access: openAccess()
+        case .server: place.change("/usr/bin/open", [place.app])
+        case .guide(let id): guide = id
+        case .recovery(let off): askRecovery = off
+        case .web(let url): place.change("/usr/bin/open", [url])
+        }
     }
 
     func goBack() {
