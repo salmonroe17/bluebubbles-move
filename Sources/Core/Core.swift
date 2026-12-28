@@ -1,0 +1,399 @@
+import Foundation
+import SQLite3
+
+struct Problem: LocalizedError {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var errorDescription: String? { text }
+}
+
+let agentLabel = "com.bluebubbles.server"
+
+/// Where things are on this Mac. The overrides let tests use a made-up Mac.
+struct Place {
+    var home: String
+    var app: String
+    var macOS: Int
+    /// When set, commands that change the Mac are written here and not run.
+    var pretendLog: String?
+
+    static func current() -> Place {
+        let env = ProcessInfo.processInfo.environment
+        return Place(home: env["BBM_HOME"] ?? NSHomeDirectory(),
+                     app: env["BBM_APP"] ?? "/Applications/BlueBubbles.app",
+                     macOS: env["BBM_MACOS"].flatMap(Int.init)
+                        ?? ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+                     pretendLog: env["BBM_PRETEND"])
+    }
+
+    var data: String { home + "/Library/Application Support/bluebubbles-server" }
+    var db: String { data + "/config.db" }
+    var agent: String { home + "/Library/LaunchAgents/\(agentLabel).plist" }
+    var agentOff: String { data + "/\(agentLabel).plist.off" }
+    var hasServer: Bool { FileManager.default.fileExists(atPath: db) }
+}
+
+@discardableResult
+func run(_ tool: String, _ args: [String], input: String = "") -> (code: Int32, out: String) {
+    let p = Process(), out = Pipe(), inp = Pipe()
+    p.executableURL = URL(fileURLWithPath: tool)
+    p.arguments = args
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    p.standardInput = inp
+    do { try p.run() } catch { return (127, "") }
+    inp.fileHandleForWriting.write(Data(input.utf8))
+    try? inp.fileHandleForWriting.close()
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+}
+
+extension Place {
+    /// Runs a command that changes this Mac.
+    @discardableResult
+    func change(_ tool: String, _ args: [String]) -> Int32 {
+        guard let log = pretendLog else { return run(tool, args).code }
+        let line = ([tool] + args).joined(separator: " ") + "\n"
+        if let h = FileHandle(forWritingAtPath: log) {
+            h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
+        } else { try? line.write(toFile: log, atomically: true, encoding: .utf8) }
+        return 0
+    }
+}
+
+// MARK: - BlueBubbles' settings file
+
+final class Settings {
+    private var db: OpaquePointer?
+    private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    init(_ path: String, readOnly: Bool = false) throws {
+        let flags = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE
+        guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK else {
+            sqlite3_close(db); db = nil
+            throw Problem("Couldn't open the BlueBubbles settings.")
+        }
+        sqlite3_busy_timeout(db, 5000)
+    }
+    deinit { sqlite3_close(db) }
+
+    subscript(name: String) -> String {
+        var s: OpaquePointer?
+        defer { sqlite3_finalize(s) }
+        guard sqlite3_prepare_v2(db, "SELECT value FROM config WHERE name=?", -1, &s, nil) == SQLITE_OK else { return "" }
+        sqlite3_bind_text(s, 1, name, -1, transient)
+        guard sqlite3_step(s) == SQLITE_ROW, let c = sqlite3_column_text(s, 0) else { return "" }
+        return String(cString: c)
+    }
+
+    func set(_ name: String, _ value: String) throws {
+        var s: OpaquePointer?
+        defer { sqlite3_finalize(s) }
+        guard sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO config(name,value) VALUES(?,?)", -1, &s, nil) == SQLITE_OK else {
+            throw Problem("Couldn't read the BlueBubbles settings.")
+        }
+        sqlite3_bind_text(s, 1, name, -1, transient)
+        sqlite3_bind_text(s, 2, value, -1, transient)
+        guard sqlite3_step(s) == SQLITE_DONE else { throw Problem("Couldn't save a BlueBubbles setting.") }
+    }
+
+    var isSound: Bool {
+        var s: OpaquePointer?
+        defer { sqlite3_finalize(s) }
+        guard sqlite3_prepare_v2(db, "PRAGMA integrity_check", -1, &s, nil) == SQLITE_OK,
+              sqlite3_step(s) == SQLITE_ROW, let c = sqlite3_column_text(s, 0) else { return false }
+        return String(cString: c) == "ok"
+    }
+}
+
+/// Makes a private folder for one piece of work and removes it afterwards.
+func withTemporaryFolder<T>(_ body: (String) throws -> T) throws -> T {
+    let dir = NSTemporaryDirectory() + "bbmove-" + UUID().uuidString
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    return try body(dir)
+}
+
+// MARK: - Starting and stopping BlueBubbles
+
+extension Place {
+    private var pattern: String { app + "/Contents/MacOS/" }
+    var isRunning: Bool { pretendLog == nil && run("/usr/bin/pgrep", ["-f", pattern]).code == 0 }
+
+    private func waitUntilStopped(_ seconds: Int) -> Bool {
+        for _ in 0..<seconds * 2 { if !isRunning { return true }; usleep(500_000) }
+        return !isRunning
+    }
+
+    /// Stops BlueBubbles and its auto-start. Returns a note if something is left for the user.
+    func stopServer() throws -> String? {
+        let fm = FileManager.default
+        // A normal quit lets it close its connections, and launchd doesn't restart after one.
+        quitGently()
+        _ = waitUntilStopped(15)
+        if fm.fileExists(atPath: agent) {
+            change("/bin/launchctl", ["bootout", "gui/\(getuid())/\(agentLabel)"])
+            if fm.fileExists(atPath: agentOff) { try fm.removeItem(atPath: agentOff) }
+            try fm.moveItem(atPath: agent, toPath: agentOff)
+        }
+        if !waitUntilStopped(5) {
+            change("/usr/bin/pkill", ["-KILL", "-f", pattern])
+            guard waitUntilStopped(5) else { throw Problem("BlueBubbles wouldn't stop. Quit it by hand, then try again.") }
+        }
+        if (try? Settings(db, readOnly: true))?["auto_start_method"] == "login-item",
+           change("/usr/bin/osascript", ["-e", "tell application \"System Events\" to delete (every login item whose name is \"BlueBubbles\")"]) != 0 {
+            return "BlueBubbles still opens at login on the old Mac. Remove it from Login Items there."
+        }
+        return nil
+    }
+
+    private func quitGently() {
+        if pretendLog != nil { change("quit", [app]); return }
+        RunningApps.quit(app)
+    }
+
+    func startServer() throws {
+        let fm = FileManager.default
+        let info = NSDictionary(contentsOfFile: app + "/Contents/Info.plist")
+        guard let name = info?["CFBundleExecutable"] as? String else { throw Problem("The BlueBubbles app is missing or incomplete.") }
+        if !fm.fileExists(atPath: agent) {
+            // Matches the file BlueBubbles writes when you choose Launch Agent.
+            let plist: [String: Any] = [
+                "AssociatedBundleIdentifiers": ["com.BlueBubbles.BlueBubbles-Server"],
+                "Label": agentLabel,
+                "Program": app + "/Contents/MacOS/" + name,
+                "RunAtLoad": true,
+                "KeepAlive": ["SuccessfulExit": false, "Crashed": true],
+            ]
+            try fm.createDirectory(atPath: (agent as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+                .write(to: URL(fileURLWithPath: agent))
+            try Settings(db).set("auto_start_method", "launch-agent")
+        }
+        if isRunning { return }
+        let me = "gui/\(getuid())"
+        change("/bin/launchctl", ["enable", "\(me)/\(agentLabel)"])
+        if change("/bin/launchctl", ["bootstrap", me, agent]) != 0,
+           change("/bin/launchctl", ["kickstart", "\(me)/\(agentLabel)"]) != 0 {
+            throw Problem("macOS wouldn't start BlueBubbles.")
+        }
+    }
+
+    /// Puts the old Mac back to work.
+    func resumeServer() throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: agentOff) {
+            if !fm.fileExists(atPath: agent) { try fm.moveItem(atPath: agentOff, toPath: agent) }
+            try startServer()
+        } else if change("/usr/bin/open", [app]) != 0 {
+            throw Problem("Couldn't open BlueBubbles on the old Mac. Open it there by hand.")
+        }
+    }
+}
+
+// MARK: - What gets moved
+
+struct MovedFiles: Codable {
+    var macOS: Int
+    var files: [String: Data]
+
+    static func isAllowed(_ path: String) -> Bool {
+        if path == "config.db" { return true }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        return parts.count == 2 && ["FCM", "Certs"].contains(parts[0]) && !parts[1].isEmpty && !parts[1].hasPrefix(".")
+    }
+
+    var hasFirebase: Bool { files["FCM/client.json"] != nil && files["FCM/server.json"] != nil }
+
+    static func read(from place: Place) throws -> MovedFiles {
+        guard place.hasServer else { throw Problem("There are no BlueBubbles settings on the old Mac for this user.") }
+        return try withTemporaryFolder { tmp in
+            var files: [String: Data] = [:]
+            // .backup is safe while BlueBubbles is using the file.
+            let copy = tmp + "/config.db"
+            guard run("/usr/bin/sqlite3", [place.db, ".backup '\(copy)'"]).code == 0,
+                  try Settings(copy, readOnly: true).isSound else { throw Problem("Couldn't copy the BlueBubbles settings.") }
+            files["config.db"] = try Data(contentsOf: URL(fileURLWithPath: copy))
+            for dir in ["FCM", "Certs"] {
+                for name in (try? FileManager.default.contentsOfDirectory(atPath: place.data + "/" + dir)) ?? [] {
+                    let path = dir + "/" + name
+                    if isAllowed(path), let d = FileManager.default.contents(atPath: place.data + "/" + path) { files[path] = d }
+                }
+            }
+            return MovedFiles(macOS: place.macOS, files: files)
+        }
+    }
+}
+
+enum Proxy {
+    /// The oldest macOS each service runs on, from the BlueBubbles 1.9.12 notes.
+    static func minimum(_ name: String) -> Int { ["cloudflare": 15, "zrok": 14][name] ?? 11 }
+    static func title(_ name: String) -> String {
+        ["cloudflare": "Cloudflare", "zrok": "zrok", "ngrok": "ngrok", "dynamic-dns": "your own address",
+         "lan-url": "your home network only"][name] ?? name
+    }
+}
+
+enum Connection: Equatable {
+    case keep
+    case ngrok(token: String)
+    case own(address: String)
+}
+
+extension MovedFiles {
+    func setting(_ name: String) throws -> String {
+        try withTemporaryFolder { tmp in
+            try (files["config.db"] ?? Data()).write(to: URL(fileURLWithPath: tmp + "/c.db"))
+            return try Settings(tmp + "/c.db")[name]
+        }
+    }
+
+    /// Writes the settings to the new Mac. Anything already there is set aside.
+    func restore(to place: Place, connection: Connection) throws {
+        guard !place.isRunning else { throw Problem("BlueBubbles is open on this Mac. Quit it, then try again.") }
+        guard files["config.db"] != nil, files.keys.allSatisfy(MovedFiles.isAllowed) else { throw Problem("The old Mac sent something unexpected.") }
+        let fm = FileManager.default
+        let private_: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+        let staged = place.data + ".moving-" + UUID().uuidString
+        do {
+            for dir in ["", "/FCM", "/Certs"] {
+                try fm.createDirectory(atPath: staged + dir, withIntermediateDirectories: true, attributes: private_)
+            }
+            for (path, d) in files {
+                guard fm.createFile(atPath: staged + "/" + path, contents: d, attributes: [.posixPermissions: 0o600]) else {
+                    throw Problem("Couldn't save the settings on this Mac.")
+                }
+            }
+            let s = try Settings(staged + "/config.db")
+            guard s.isSound else { throw Problem("The settings arrived damaged. Try again.") }
+            switch connection {
+            case .keep: if s["proxy_service"] != "dynamic-dns" { try s.set("server_address", "") }
+            case .ngrok(let token):
+                try s.set("proxy_service", "ngrok"); try s.set("server_address", "")
+                if !token.isEmpty { try s.set("ngrok_key", token) }
+            case .own(let address):
+                try s.set("proxy_service", "dynamic-dns"); try s.set("server_address", address)
+            }
+            // These depend on the Mac itself, so they start off here.
+            for name in ["enable_private_api", "enable_ft_private_api", "start_via_terminal", "auto_start"] { try s.set(name, "0") }
+            try s.set("auto_start_method", "unset")
+        } catch { try? fm.removeItem(atPath: staged); throw error }
+        if fm.fileExists(atPath: place.data) {
+            let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyyMMdd-HHmmss"
+            try fm.moveItem(atPath: place.data, toPath: place.data + ".before-move-" + f.string(from: Date()) + "-" + UUID().uuidString.prefix(4))
+        }
+        try fm.moveItem(atPath: staged, toPath: place.data)
+    }
+}
+
+// MARK: - Installing BlueBubbles
+
+struct Release {
+    var url: String, sha256: String, size: Int64
+    static let version = "1.9.12"
+    static var forThisMac: Release {
+        let base = "https://github.com/BlueBubblesApp/bluebubbles-server/releases/download/v\(version)/BlueBubbles-\(version)"
+        var arm: Int32 = 0, n = MemoryLayout<Int32>.size
+        sysctlbyname("hw.optional.arm64", &arm, &n, nil, 0)
+        return arm == 1
+            ? Release(url: base + "-arm64.dmg", sha256: "923b562d2c945e7bb587576902f39af1456ec746b041090a397296e0786d5d43", size: 304909058)
+            : Release(url: base + ".dmg", sha256: "6858a914e3d2e7fd40b1ecf5d24ea4789ea0e33af6b3ad2bf1a940e090abff57", size: 311244814)
+    }
+}
+
+extension Place {
+    func install(_ release: Release = .forThisMac, progress: @escaping (Double) -> Void) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: app) { return }
+        try withTemporaryFolder { tmp in
+            let dmg = tmp + "/bb.dmg", mount = tmp + "/mount", copy = app + ".installing"
+            let finished = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                while finished.wait(timeout: .now() + 0.5) == .timedOut {
+                    let got = ((try? fm.attributesOfItem(atPath: dmg))?[.size] as? Int64) ?? 0
+                    progress(min(1, Double(got) / Double(release.size)))
+                }
+            }
+            let r = run("/usr/bin/curl", ["-fsL", "--retry", "3", "-o", dmg, release.url])
+            finished.signal()
+            guard r.code == 0 else { throw Problem("The BlueBubbles download failed. Check the internet connection and try again.") }
+            let sum = run("/usr/bin/shasum", ["-a", "256", dmg]).out.prefix(64)
+            guard sum == release.sha256 else { throw Problem("The download doesn't match the published file, so it wasn't installed.") }
+            try fm.createDirectory(atPath: mount, withIntermediateDirectories: true)
+            guard run("/usr/bin/hdiutil", ["attach", "-quiet", "-nobrowse", "-readonly", "-mountpoint", mount, dmg]).code == 0 else {
+                throw Problem("Couldn't open the BlueBubbles download.")
+            }
+            defer { run("/usr/bin/hdiutil", ["detach", "-quiet", "-force", mount]) }
+            try? fm.removeItem(atPath: copy)
+            guard run("/usr/bin/ditto", [mount + "/BlueBubbles.app", copy]).code == 0 else {
+                try? fm.removeItem(atPath: copy)
+                throw Problem("Couldn't copy BlueBubbles to Applications. This needs an administrator account.")
+            }
+            guard run("/usr/bin/codesign", ["--verify", "--deep", "--strict", copy]).code == 0 else {
+                try? fm.removeItem(atPath: copy)
+                throw Problem("BlueBubbles failed its signature check, so it wasn't installed.")
+            }
+            try fm.moveItem(atPath: copy, toPath: app)
+        }
+    }
+
+    /// Asks for the Mac password in macOS's own dialog. False if it was cancelled.
+    func stayAwake() -> Bool {
+        change("/usr/bin/osascript", ["-e", "do shell script \"pmset -a sleep 0; pmset -a autorestart 1 || true\" with administrator privileges"]) == 0
+    }
+
+    var fileVaultIsOn: Bool { run("/usr/bin/fdesetup", ["status"]).out.contains("FileVault is On") }
+}
+
+// MARK: - Checking the server
+
+struct Check: Equatable, Identifiable {
+    var id: String { text }
+    var good: Bool, text: String
+}
+
+extension Place {
+    private func http(_ url: String, password: String? = nil) -> String {
+        func esc(_ s: String) -> String { s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") }
+        var c = "url = \"\(esc(url))\"\nheader = \"ngrok-skip-browser-warning: 1\"\n"
+        if let p = password { c += "get\ndata-urlencode = \"password=\(esc(p))\"\n" }
+        // Through stdin, so the password isn't in the process list.
+        return run("/usr/bin/curl", ["-sk", "-o", "/dev/null", "-m", "10", "-w", "%{http_code}", "-K", "-"], input: c).out
+    }
+
+    func check(wait: Int = 90) -> [Check] {
+        guard let s = try? Settings(db, readOnly: true) else { return [Check(good: false, text: "The settings are missing on this Mac.")] }
+        let port = s["socket_port"].isEmpty ? "1234" : s["socket_port"]
+        let base = (s["use_custom_certificate"] == "1" ? "https" : "http") + "://localhost:\(port)/api/v1"
+        var list: [Check] = []
+        func add(_ good: Bool, _ text: String) { list.append(Check(good: good, text: text)) }
+        func poll(_ body: () -> Bool) -> Bool {
+            let end = Date().addingTimeInterval(Double(wait))
+            repeat { if body() { return true }; sleep(2) } while Date() < end
+            return false
+        }
+        var code = "000"
+        _ = poll { code = http(base + "/ping", password: s["password"]); return code == "200" || code == "401" }
+        switch code {
+        case "200": add(true, "The server is running and your password works")
+        case "401": add(false, "The server refused your password. Set it again in BlueBubbles.")
+        default: add(false, "The server isn't answering. Look at the BlueBubbles window for a message.")
+        }
+        if code == "200" {
+            let reads = http(base + "/chat/count", password: s["password"]) == "200"
+            add(reads, reads ? "It can read your messages" : "It can't read your messages. Turn on Full Disk Access for BlueBubbles.")
+            var address = ""
+            // No password is sent here. A 401 means BlueBubbles itself replied.
+            let reached = poll { address = s["server_address"]; return !address.isEmpty && http(address + "/api/v1/ping") == "401" }
+            if reached { add(true, "Your devices can reach it at \(address)") }
+            else if address.isEmpty { add(false, "It has no address yet. Check the connection settings in BlueBubbles.") }
+            else { add(false, "Couldn't reach \(address) from this Mac. Check the connection settings in BlueBubbles.") }
+        }
+        let fm = FileManager.default
+        let firebase = fm.fileExists(atPath: data + "/FCM/client.json") && fm.fileExists(atPath: data + "/FCM/server.json")
+        add(firebase, firebase ? "Notifications (Firebase) came across" : "Notifications aren't set up. Do the Firebase setup in BlueBubbles.")
+        return list
+    }
+}

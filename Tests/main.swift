@@ -1,0 +1,130 @@
+// A plain test program. Everything happens in a temporary folder with made-up Macs.
+import AppKit
+import SwiftUI
+
+var failures = 0
+func expect(_ ok: Bool, _ what: String) { print(ok ? "ok    \(what)" : "FAIL  \(what)"); if !ok { failures += 1 } }
+func fails(_ what: String, _ body: () throws -> Void) { do { try body(); expect(false, what) } catch { expect(true, what + " (" + error.localizedDescription + ")") } }
+
+let fm = FileManager.default
+let root = NSTemporaryDirectory() + "bbmove-test-" + UUID().uuidString
+let password = "te\"st\\ & it's ü"
+let port = 20000 + Int(getpid()) % 20000
+
+func makeMac(_ name: String, macOS: Int) -> Place {
+    let home = root + "/" + name
+    try! fm.createDirectory(atPath: home, withIntermediateDirectories: true)
+    let app = root + "/\(name)-Apps/BlueBubbles.app"
+    try! fm.createDirectory(atPath: app + "/Contents/MacOS", withIntermediateDirectories: true)
+    fm.createFile(atPath: app + "/Contents/MacOS/BlueBubbles", contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+    try! PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "BlueBubbles"], format: .xml, options: 0).write(to: URL(fileURLWithPath: app + "/Contents/Info.plist"))
+    return Place(home: home, app: app, macOS: macOS, pretendLog: root + "/\(name).log")
+}
+func fill(_ p: Place, proxy: String) {
+    for d in ["/FCM", "/Certs"] { try! fm.createDirectory(atPath: p.data + d, withIntermediateDirectories: true) }
+    let esc = password.replacingOccurrences(of: "'", with: "''")
+    run("/usr/bin/sqlite3", [p.db], input: """
+    CREATE TABLE config(name TEXT PRIMARY KEY NOT NULL, value TEXT);
+    INSERT INTO config VALUES('password','\(esc)'),('proxy_service','\(proxy)'),('server_address','https://old.example.com'),
+    ('ngrok_key',''),('socket_port','\(port)'),('enable_private_api','1'),('auto_start_method','launch-agent'),('use_custom_certificate','0');
+    """)
+    fm.createFile(atPath: p.data + "/FCM/client.json", contents: Data("{\"c\":1}".utf8))
+    fm.createFile(atPath: p.data + "/FCM/server.json", contents: Data("{\"s\":1}".utf8))
+    try! fm.createDirectory(atPath: (p.agent as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+    fm.createFile(atPath: p.agent, contents: Data("old".utf8))
+}
+func log(_ p: Place) -> String { (try? String(contentsOfFile: p.pretendLog!, encoding: .utf8)) ?? "" }
+/// Off the main thread, while the main loop keeps running as it does in the app.
+func background(_ body: @escaping () -> Void) {
+    var done = false
+    DispatchQueue.global().async { body(); DispatchQueue.main.async { done = true } }
+    while !done { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05)) }
+}
+
+try fm.createDirectory(atPath: root, withIntermediateDirectories: true)
+let old = makeMac("old", macOS: 12), new = makeMac("new", macOS: 13)
+fill(old, proxy: "cloudflare")
+
+// Codes
+expect(Code.pretty("abcd efgh-jkmn99") == "ABCD-EFGH-JKMN", "a typed code is tidied")
+expect(Code.make().count == 12 && Code.make() != Code.make(), "codes are long and differ")
+
+// Only the expected files are ever written
+for bad in ["../x", "FCM/../x", "FCM/..", "/etc/x", "FCM/a/b", "other", "FCM/", "FCM/.x"] { expect(!MovedFiles.isAllowed(bad), "refuses the file name \(bad)") }
+
+// A whole move between two Macs
+let host = Host { answerAsOldMac(old, $0) }
+host.start()
+background {
+    fails("a wrong code is refused") { _ = try Caller(code: "AAAABBBBCCCC").ask(.settings) }
+    do {
+        let caller = Caller(code: host.code)
+        let moved = try caller.ask(.settings).bundle!
+        expect(moved.macOS == 12 && moved.hasFirebase && moved.files.count == 3, "the settings arrive")
+        expect(try moved.setting("proxy_service") == "cloudflare", "the connection service is read")
+        expect(fm.fileExists(atPath: old.agent) && log(old).isEmpty, "copying changes nothing on the old Mac")
+
+        try fm.createDirectory(atPath: new.data, withIntermediateDirectories: true)
+        fm.createFile(atPath: new.data + "/keep", contents: Data())
+        try moved.restore(to: new, connection: .ngrok(token: "tok'en"))
+        let s = try Settings(new.db)
+        expect(s["password"] == password, "the password survives exactly")
+        expect(s["proxy_service"] == "ngrok" && s["ngrok_key"] == "tok'en" && s["server_address"] == "", "ngrok is set and the old address cleared")
+        expect(s["enable_private_api"] == "0" && s["auto_start_method"] == "unset", "Mac-specific settings start off")
+        let kept = try fm.contentsOfDirectory(atPath: (new.data as NSString).deletingLastPathComponent).first { $0.contains(".before-move-") }
+        expect(kept != nil && fm.fileExists(atPath: (new.data as NSString).deletingLastPathComponent + "/" + kept! + "/keep"), "settings already on the new Mac are kept")
+        let mode = try fm.attributesOfItem(atPath: new.db)[.posixPermissions] as? Int
+        expect(mode == 0o600, "only this user can read the settings")
+
+        var damaged = moved; damaged.files["config.db"] = Data("junk".utf8)
+        fails("damaged settings are refused") { try damaged.restore(to: new, connection: .keep) }
+        expect(try Settings(new.db)["password"] == password, "and what was there stays")
+
+        _ = try caller.ask(.switchOff)
+        expect(!fm.fileExists(atPath: old.agent) && fm.fileExists(atPath: old.agentOff) && log(old).contains("bootout"), "the old Mac switches off and keeps its files")
+        try new.startServer()
+        expect(log(new).contains("bootstrap") && s["auto_start_method"] == "launch-agent", "the new Mac starts, and starts by itself later")
+        expect(run("/usr/bin/plutil", ["-lint", new.agent]).code == 0, "the auto-start file is valid")
+
+        expect(new.check(wait: 1).contains { !$0.good && $0.text.contains("isn't answering") }, "a silent server is reported")
+        // A stand-in server that knows the password, sent as base64 because Process changes how accents are written.
+        let py = """
+        import http.server,urllib.parse,sys,base64
+        want=base64.b64decode(sys.argv[2]).decode()
+        class H(http.server.BaseHTTPRequestHandler):
+          def do_GET(s):
+            p=urllib.parse.parse_qs(urllib.parse.urlparse(s.path).query).get('password',[''])[0]
+            s.send_response(200 if p==want else 401); s.end_headers()
+          def log_message(s,*a): pass
+        http.server.HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()
+        """
+        let web = Process(); web.executableURL = URL(fileURLWithPath: "/usr/bin/python3"); web.arguments = ["-I", "-c", py, String(port), Data(password.utf8).base64EncodedString()]
+        try web.run(); defer { web.terminate() }
+        expect(new.check(wait: 3).contains { !$0.good && $0.text.contains("no address") }, "a missing address is reported")
+        try s.set("server_address", "http://localhost:\(port)")
+        expect(new.check(wait: 15).allSatisfy { $0.good }, "a working server passes every check")
+
+        _ = try new.stopServer(); _ = try caller.ask(.switchOn)
+        expect(fm.fileExists(atPath: old.agent) && !fm.fileExists(atPath: new.agent) && log(old).contains("bootstrap"), "going back restarts the old Mac")
+
+        try moved.restore(to: new, connection: .own(address: "https://me.example.com"))
+        expect(try Settings(new.db)["server_address"] == "https://me.example.com", "your own address is set")
+    } catch { expect(false, "the move: \(error.localizedDescription)") }
+
+    // Installing
+    var none = new; none.app = root + "/Empty/BlueBubbles.app"
+    let fake = root + "/fake.dmg"; fm.createFile(atPath: fake, contents: Data("nope".utf8))
+    fails("a download that doesn't match isn't installed") {
+        try none.install(Release(url: "file://" + fake, sha256: String(repeating: "0", count: 64), size: 4)) { _ in }
+    }
+    expect(!fm.fileExists(atPath: none.app), "and nothing is left behind")
+}
+host.stop()
+background {
+    do { _ = try Caller(code: host.code).ask(.settings, find: 2); expect(false, "a closed old Mac is reported") }
+    catch { expect(!error.localizedDescription.contains("code"), "a closed old Mac is reported (\(error.localizedDescription))") }
+}
+
+try? fm.removeItem(atPath: root)
+print(failures == 0 ? "All good" : "\(failures) failed")
+exit(failures == 0 ? 0 : 1)
